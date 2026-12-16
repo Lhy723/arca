@@ -70,10 +70,13 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | WinGet install/update/uninstall and elevation | **blocked**: requires an isolated environment; not run on this host |
 | Windows 11 x64 | **host** Windows 11 build 26300.10251, 175% scaling; ARM64 and other SKUs **blocked** (no hardware) |
 | High DPI, both languages, keyboard focus | **host** screenshots and UI Automation at 175%; zh-CN and en both exercised in the UI |
+| Task Scheduler read path | **test** `scheduler.rs::a_missing_task_is_distinct_from_an_unreadable_one`, `only_the_requested_worker_counts_as_registered`; **host** the Settings card queried this account and showed `No Arca task is registered in Task Scheduler.` |
+| Task Scheduler writes are refused unless proved | **test** `scheduler.rs::create_sends_the_exact_vector_then_reads_the_task_back`, `create_refuses_a_task_that_would_run_something_else`, `create_reports_schtasks_own_refusal_text`, `removal_tolerates_a_task_that_is_already_gone` |
+| Localized console text stays readable | **test** `runner.rs::utf8_output_is_kept_as_written`, `oem_code_page_output_is_not_replaced_with_garbage` |
 
 ## Blocked work
 
 1. WinGet mutation and elevation matrix, Scoop update/uninstall, Store eligibility/terms — need a disposable Windows VM with a reset strategy.
-2. Task Scheduler registration and closed-window updates — changing machine task state needs explicit authorization and a VM.
+2. Task Scheduler registration/removal and closed-window updates — Arca's read path is verified on the host, but creating or deleting the machine task needs explicit authorization and a VM.
 3. MSIX install/remove of Arca itself — the package is unsigned; installing it bypasses Windows integrity warnings, which this project does not do.
 4. Signed distribution and release publishing — maintainer decision.
