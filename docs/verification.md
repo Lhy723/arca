@@ -39,6 +39,7 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Malformed provider output fails closed | **test** `winget_parse.rs` fixtures, `scoop.rs` parsing tests, `catalog_cache.rs::corrupt_json_is_reported` |
 | Missing manager or source failure is a normal, explained state | **test** `catalog.rs` broken-provider status paths; **host** status line reports `Scoop unavailable` with WinGet/Store still running |
 | Restart recovery keeps durable job records and never retries blindly | **test** `arca-runtime/src/audit.rs::records_append_and_read_back_in_order`, `a_missing_log_reads_as_empty`, `worker.rs` per-entry re-evaluation, `update_plan.rs` policy tests |
+| An unattended update is skipped unless its interaction facts are known | **test** `update_policy.rs::unknown_interaction_facts_are_never_assumed_quiet`, `update_plan.rs::unknown_interactions_skip_every_candidate`, `worker.rs::unknown_interaction_facts_skip_without_mutating`; **host** dry pass over 51 real upgrades logged `waiting <id> <version> Arca cannot tell whether this update needs a prompt.` for every row and performed no mutation |
 | Only one maintenance pass mutates at a time | **test** `claim.rs::concurrent_contenders_produce_exactly_one_owner`, `a_stale_claim_is_taken_over_once`, `worker.rs::a_second_pass_while_claimed_reports_already_running` |
 | Cancellation during installer execution | **blocked**: WinGet cannot cancel an installer once it starts; the UI states this instead of faking progress |
 

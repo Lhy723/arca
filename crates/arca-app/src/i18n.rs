@@ -403,6 +403,12 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "This is a preview only; each update still needs its own confirmation." => {
                 "这只是预览；每个更新仍需单独确认。"
             }
+            "Arca cannot tell whether an update needs a prompt, so automatic updates wait for manual handling." => {
+                "Arca 无法判断更新是否需要交互，因此自动更新会等待手动处理。"
+            }
+            "Arca cannot tell whether this update needs a prompt." => {
+                "Arca 无法判断此更新是否需要交互。"
+            }
             other => other,
         },
     }

@@ -2544,6 +2544,14 @@ impl Shell {
                             .child(self.t(
                             "This is a preview only; each update still needs its own confirmation.",
                         )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(self.t(
+                            "Arca cannot tell whether an update needs a prompt, so automatic updates wait for manual handling.",
+                        )),
                     ),
             );
         }

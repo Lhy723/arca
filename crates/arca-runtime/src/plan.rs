@@ -77,7 +77,21 @@ mod tests {
     }
 
     fn quiet(_: &InstalledInstance) -> UpdateInteractions {
-        UpdateInteractions::default()
+        UpdateInteractions::silent()
+    }
+
+    #[test]
+    fn unknown_interaction_facts_are_skipped() {
+        let mut policy = UpdatePolicy::default();
+        policy.set_automatic_install(true);
+        let planned = plan(&updates(), &policy, 200, &|_: &InstalledInstance| {
+            UpdateInteractions::default()
+        });
+        assert!(planned.iter().all(|entry| !entry.is_allowed()));
+        assert_eq!(
+            planned[0].decision.skip_reason(),
+            Some(arca_core::SkipReason::InteractionUnknown)
+        );
     }
 
     #[test]
@@ -104,7 +118,7 @@ mod tests {
         let planned = plan(&updates(), &policy, 200, &|_: &InstalledInstance| {
             UpdateInteractions {
                 requires_interaction: true,
-                ..UpdateInteractions::default()
+                ..UpdateInteractions::silent()
             }
         });
         assert!(planned.iter().all(|entry| !entry.is_allowed()));

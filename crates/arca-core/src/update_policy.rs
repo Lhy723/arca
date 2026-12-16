@@ -79,12 +79,28 @@ impl MaintenanceWindow {
 }
 
 /// Constraints a provider or the machine imposes on an update.
+///
+/// Facts are unknown unless a caller states them. An unattended pass may only
+/// run an update it can prove quiet, so `Default` (nothing known) blocks the
+/// update instead of assuming a silent installer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UpdateInteractions {
+    /// Set only by a caller that actually knows the interaction facts.
+    pub interactions_known: bool,
     pub requires_interaction: bool,
     pub requires_elevation: bool,
     pub new_terms: bool,
     pub app_running: bool,
+}
+
+impl UpdateInteractions {
+    /// Facts for an update known to need no prompt, elevation, terms or close.
+    pub fn silent() -> Self {
+        Self {
+            interactions_known: true,
+            ..Self::default()
+        }
+    }
 }
 
 /// Why an automatic update is not allowed to start now.
@@ -108,6 +124,8 @@ pub enum SkipReason {
     NewTerms,
     /// The application must be closed first.
     AppRunning,
+    /// Nothing is known about the prompts this update would need.
+    InteractionUnknown,
 }
 
 impl SkipReason {
@@ -122,6 +140,7 @@ impl SkipReason {
             Self::ElevationRequired => "The update needs an elevation prompt.",
             Self::NewTerms => "New source terms need the user's consent.",
             Self::AppRunning => "The app must be closed first.",
+            Self::InteractionUnknown => "Arca cannot tell whether this update needs a prompt.",
         }
     }
 }
@@ -254,6 +273,9 @@ impl UpdatePolicy {
         if interactions.app_running {
             return skip(SkipReason::AppRunning);
         }
+        if !interactions.interactions_known {
+            return skip(SkipReason::InteractionUnknown);
+        }
         Decision::Allowed {
             target,
             from: instance.installed_version.clone(),
@@ -326,7 +348,12 @@ mod tests {
     #[test]
     fn allowed_only_within_window_and_with_a_different_version() {
         let policy = opted_in();
-        let allowed = policy.evaluate(&instance("1.0"), Some("1.1"), 4 * 60, Default::default());
+        let allowed = policy.evaluate(
+            &instance("1.0"),
+            Some("1.1"),
+            4 * 60,
+            UpdateInteractions::silent(),
+        );
         assert_eq!(
             allowed,
             Decision::Allowed {
@@ -387,7 +414,12 @@ mod tests {
         assert!(policy.include(&target));
         assert!(
             policy
-                .evaluate(&instance("1.0"), Some("1.1"), 4 * 60, Default::default())
+                .evaluate(
+                    &instance("1.0"),
+                    Some("1.1"),
+                    4 * 60,
+                    UpdateInteractions::silent()
+                )
                 .is_allowed()
         );
     }
@@ -399,28 +431,28 @@ mod tests {
             (
                 UpdateInteractions {
                     requires_interaction: true,
-                    ..Default::default()
+                    ..UpdateInteractions::silent()
                 },
                 SkipReason::InteractiveInstaller,
             ),
             (
                 UpdateInteractions {
                     requires_elevation: true,
-                    ..Default::default()
+                    ..UpdateInteractions::silent()
                 },
                 SkipReason::ElevationRequired,
             ),
             (
                 UpdateInteractions {
                     new_terms: true,
-                    ..Default::default()
+                    ..UpdateInteractions::silent()
                 },
                 SkipReason::NewTerms,
             ),
             (
                 UpdateInteractions {
                     app_running: true,
-                    ..Default::default()
+                    ..UpdateInteractions::silent()
                 },
                 SkipReason::AppRunning,
             ),
@@ -434,6 +466,24 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn unknown_interaction_facts_are_never_assumed_quiet() {
+        let policy = opted_in();
+        let instance = instance("1.0");
+        assert_eq!(
+            policy.evaluate(&instance, Some("1.1"), 4 * 60, Default::default()),
+            Decision::Skipped {
+                target: UpdateTarget::of(&instance),
+                reason: SkipReason::InteractionUnknown
+            }
+        );
+        assert!(
+            policy
+                .evaluate(&instance, Some("1.1"), 4 * 60, UpdateInteractions::silent())
+                .is_allowed()
+        );
     }
 
     #[test]

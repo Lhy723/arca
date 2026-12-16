@@ -78,6 +78,21 @@ pub fn run_pass_with<P: PackageProvider + Clone>(
     options: WorkerOptions,
     paths: &PassPaths,
 ) -> PassReport {
+    run_pass_with_interactions(provider, &unknown_interactions, options, paths)
+}
+
+/// Runs a pass with interaction facts supplied by `interactions`.
+///
+/// No installed provider can say whether an update needs a prompt, elevation,
+/// new terms or a closed app, so the real pass uses [`unknown_interactions`]
+/// and skips every update it cannot prove quiet. This seam exists for tests and
+/// for a future provider that can declare those facts.
+pub fn run_pass_with_interactions<P: PackageProvider + Clone>(
+    provider: P,
+    interactions: &dyn Fn(&InstalledInstance) -> UpdateInteractions,
+    options: WorkerOptions,
+    paths: &PassPaths,
+) -> PassReport {
     let claim = match PassClaim::acquire(&paths.claim, claim::now_unix()) {
         Ok(Some(claim)) => claim,
         Ok(None) => {
@@ -107,6 +122,7 @@ pub fn run_pass_with<P: PackageProvider + Clone>(
 
     check_and_apply(
         provider,
+        interactions,
         options,
         &paths.preferences,
         &paths.audit,
@@ -120,6 +136,7 @@ pub fn run_pass_with<P: PackageProvider + Clone>(
 /// made, so a crash keeps the record of what already ran.
 fn check_and_apply<P: PackageProvider + Clone>(
     provider: P,
+    interactions: &dyn Fn(&InstalledInstance) -> UpdateInteractions,
     options: WorkerOptions,
     preferences_path: &std::path::Path,
     audit: &AuditLog,
@@ -134,7 +151,7 @@ fn check_and_apply<P: PackageProvider + Clone>(
             return failed(error);
         }
     };
-    let planned = plan::plan(&updates, policy, minute_of_day(), &quiet_interactions);
+    let planned = plan::plan(&updates, policy, minute_of_day(), interactions);
     let mut executed = Vec::new();
 
     for entry in &planned {
@@ -183,7 +200,7 @@ fn check_and_apply<P: PackageProvider + Clone>(
                 };
             }
         };
-        let Some(entry) = reevaluate(current.update_policy(), entry) else {
+        let Some(entry) = reevaluate(current.update_policy(), entry, interactions) else {
             continue;
         };
         if !entry.is_allowed() {
@@ -289,12 +306,13 @@ fn dry_run_record(entry: &PlannedUpdate, now_unix: u64) -> AuditRecord {
 fn reevaluate(
     current_policy: &UpdatePolicy,
     entry: &plan::PlannedUpdate,
+    interactions: &dyn Fn(&InstalledInstance) -> UpdateInteractions,
 ) -> Option<plan::PlannedUpdate> {
     plan::plan(
         std::slice::from_ref(&entry.update),
         current_policy,
         minute_of_day(),
-        &quiet_interactions,
+        interactions,
     )
     .into_iter()
     .next()
@@ -304,9 +322,10 @@ fn load_preferences(path: &std::path::Path) -> Result<Preferences, StorageError>
     PreferenceStore::at(path.to_path_buf()).load()
 }
 
-fn quiet_interactions(_: &InstalledInstance) -> UpdateInteractions {
-    // A headless pass cannot ask anything, and a silent update is the only one
-    // it may run. Unknown interaction facts stay unknown rather than assumed.
+fn unknown_interactions(_: &InstalledInstance) -> UpdateInteractions {
+    // A headless pass cannot ask anything and no provider declares what an
+    // update would prompt for, so every fact stays unknown and the planner
+    // skips the update instead of assuming a silent installer.
     UpdateInteractions::default()
 }
 
@@ -403,6 +422,10 @@ unsafe extern "system" {
 mod tests {
     use super::*;
     use arca_core::MaintenanceWindow;
+
+    fn silent_interactions(_: &InstalledInstance) -> UpdateInteractions {
+        UpdateInteractions::silent()
+    }
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -478,7 +501,12 @@ mod tests {
                 instance,
                 available_version: "2.0.0".to_owned(),
             }]);
-        let report = run_pass_with(provider.clone(), WorkerOptions::default(), &paths);
+        let report = run_pass_with_interactions(
+            provider.clone(),
+            &silent_interactions,
+            WorkerOptions::default(),
+            &paths,
+        );
         assert!(matches!(report.outcome, PassOutcome::Ran(_)));
         assert_eq!(report.executed.len(), 1);
         assert_eq!(provider.mutations().len(), 1);
@@ -521,13 +549,13 @@ mod tests {
             std::slice::from_ref(&update),
             &policy,
             600,
-            &quiet_interactions,
+            &silent_interactions,
         );
         assert!(planned[0].is_allowed());
 
         let mut changed = policy.clone();
         assert!(changed.exclude(UpdateTarget::of(&instance)));
-        let after = reevaluate(&changed, &planned[0]).expect("one entry");
+        let after = reevaluate(&changed, &planned[0], &silent_interactions).expect("one entry");
         assert!(matches!(
             after.decision,
             Decision::Skipped {
@@ -535,6 +563,55 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn unknown_interaction_facts_skip_without_mutating() {
+        use arca_core::fake::FakeProvider;
+        use arca_core::{
+            AvailableUpdate, InstallScope, InstalledInstance, Ownership, PackageId, PackageRef,
+            ProviderCapabilities, ProviderKind, SourceId,
+        };
+
+        let dir = temp_dir("unknown-interactions");
+        let paths = PassPaths {
+            preferences: dir.join("preferences.json"),
+            claim: dir.join("update-pass.lock"),
+            audit: AuditLog::at(dir.join("operations.jsonl")),
+        };
+        enabled_preferences(&paths.preferences);
+        let instance = InstalledInstance {
+            package: PackageRef::new(
+                ProviderKind::Winget,
+                SourceId::new("winget").expect("source"),
+                PackageId::new("Git.Git").expect("id"),
+            ),
+            installed_version: "1.0.0".to_owned(),
+            scope: InstallScope::User,
+            ownership: Ownership::Observed {
+                provider: ProviderKind::Winget,
+            },
+        };
+        let mut capabilities = ProviderCapabilities::read_only();
+        capabilities.update = true;
+        let provider = FakeProvider::new(ProviderKind::Winget)
+            .with_capabilities(capabilities)
+            .with_installed(vec![instance.clone()])
+            .with_updates(vec![AvailableUpdate {
+                instance,
+                available_version: "2.0.0".to_owned(),
+            }]);
+        let report = run_pass_with(provider.clone(), WorkerOptions::default(), &paths);
+        assert!(matches!(report.outcome, PassOutcome::Ran(_)));
+        assert!(provider.mutations().is_empty());
+        let recorded = paths.audit.records().expect("audit");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].state, "waiting");
+        assert_eq!(
+            recorded[0].message.as_deref(),
+            Some("Arca cannot tell whether this update needs a prompt.")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

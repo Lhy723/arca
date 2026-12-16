@@ -63,10 +63,13 @@ pub struct UpdatePlan {
 /// installation is evaluated with no available version and skipped with
 /// [`SkipReason::NoAvailableUpdate`]. `now_minutes` is reduced modulo one day.
 ///
-/// Policy precedence and skip reasons come from [`UpdatePolicy::evaluate`].
-/// Running apps are the only interaction currently observable here: an entry
+/// No provider can declare whether an update needs a prompt, elevation or new
+/// terms, so every candidate is planned with unknown interaction facts and
+/// skipped with [`SkipReason::InteractionUnknown`] unless a known fact already
+/// applies. Running apps are the one fact this entry point receives: an entry
 /// in `running_apps` equal to the candidate's `app_name` sets
-/// [`UpdateInteractions::app_running`].
+/// [`UpdateInteractions::app_running`], which is reported before the unknown
+/// state. Callers that can prove an update quiet use [`plan_with_declared`].
 pub fn plan(
     policy: &UpdatePolicy,
     installed: &[InstalledInstance],
@@ -87,9 +90,9 @@ pub fn plan(
 /// Plans with provider-declared interaction facts supplied by `declared`.
 ///
 /// Providers do not currently expose an interaction declaration on the
-/// portable port, so [`plan`] passes default (quiet) facts. Callers that gain
-/// such declarations, and tests, use this seam; `running_apps` still augments
-/// `app_running` on top of the declared facts.
+/// portable port, so [`plan`] passes `UpdateInteractions::default()` (nothing
+/// known). Callers that gain such declarations, and tests, use this seam;
+/// `running_apps` still augments `app_running` on top of the declared facts.
 fn plan_with_declared(
     policy: &UpdatePolicy,
     installed: &[InstalledInstance],
@@ -258,11 +261,42 @@ mod tests {
             .unwrap()
     }
 
+    /// Plans with interaction facts known to be quiet, so tests exercise the
+    /// policy rather than the unknown-interaction guard.
+    fn planned(
+        policy: &UpdatePolicy,
+        installed: &[InstalledInstance],
+        updates: &[AvailableUpdate],
+        now_minutes: u32,
+        running_apps: &[String],
+    ) -> UpdatePlan {
+        plan_with_declared(
+            policy,
+            installed,
+            updates,
+            now_minutes,
+            running_apps,
+            &|_| UpdateInteractions::silent(),
+        )
+    }
+
+    #[test]
+    fn unknown_interactions_skip_every_candidate() {
+        let git = instance(ProviderKind::Winget, "winget", "Git.Git", "1.0");
+        let updates = vec![reported(git.clone(), "1.1")];
+        let planned = plan(&policy_enabled(), &[git], &updates, IN_WINDOW, &[]);
+        assert!(planned.selected.is_empty());
+        assert_eq!(
+            outcome_for(&planned, "Git.Git"),
+            CandidateOutcome::Skipped(SkipReason::InteractionUnknown)
+        );
+    }
+
     #[test]
     fn disabled_policy_selects_nothing() {
         let git = instance(ProviderKind::Winget, "winget", "Git.Git", "1.0");
         let updates = vec![reported(git.clone(), "1.1")];
-        let planned = plan(&UpdatePolicy::default(), &[git], &updates, IN_WINDOW, &[]);
+        let planned = planned(&UpdatePolicy::default(), &[git], &updates, IN_WINDOW, &[]);
         assert!(planned.selected.is_empty());
         assert_eq!(planned.candidates.len(), 1);
         assert_eq!(
@@ -295,7 +329,7 @@ mod tests {
         ];
         let mut policy = policy_enabled();
         assert!(policy.exclude(UpdateTarget::of(&winget_git)));
-        let planned = plan(&policy, &[winget_git, scoop_git], &updates, IN_WINDOW, &[]);
+        let planned = planned(&policy, &[winget_git, scoop_git], &updates, IN_WINDOW, &[]);
         assert_eq!(planned.selected.len(), 1);
         assert_eq!(planned.selected[0].target.provider, ProviderKind::Scoop);
         assert_eq!(planned.candidates[0].1, CandidateOutcome::Selected);
@@ -322,7 +356,7 @@ mod tests {
     fn outside_window_skips_every_candidate() {
         let git = instance(ProviderKind::Winget, "winget", "Git.Git", "1.0");
         let updates = vec![reported(git.clone(), "1.1")];
-        let planned = plan(&policy_enabled(), &[git], &updates, OUTSIDE_WINDOW, &[]);
+        let planned = planned(&policy_enabled(), &[git], &updates, OUTSIDE_WINDOW, &[]);
         assert!(planned.selected.is_empty());
         assert_eq!(
             outcome_for(&planned, "Git.Git"),
@@ -335,7 +369,7 @@ mod tests {
         let missing = instance(ProviderKind::Winget, "winget", "A.App", "1.0");
         let current = instance(ProviderKind::Winget, "winget", "B.App", "1.0");
         let updates = vec![reported(current.clone(), "1.0")];
-        let planned = plan(
+        let planned = planned(
             &policy_enabled(),
             &[missing, current],
             &updates,
@@ -361,7 +395,7 @@ mod tests {
         let mut git = instance(ProviderKind::Winget, "winget", "Git.Git", "1.0");
         git.ownership = Ownership::Unknown;
         let updates = vec![reported(git.clone(), "1.1")];
-        let planned = plan(&policy_enabled(), &[git], &updates, IN_WINDOW, &[]);
+        let planned = planned(&policy_enabled(), &[git], &updates, IN_WINDOW, &[]);
         assert!(planned.selected.is_empty());
         assert_eq!(
             outcome_for(&planned, "Git.Git"),
@@ -429,7 +463,7 @@ mod tests {
         let zip = instance(ProviderKind::Winget, "winget", "7zip.7zip", "1.0");
         let updates = vec![reported(git.clone(), "1.1"), reported(zip.clone(), "1.1")];
         let running = vec!["Git.Git".to_owned()];
-        let planned = plan(
+        let planned = planned(
             &policy_enabled(),
             &[git, zip],
             &updates,
@@ -505,33 +539,30 @@ mod tests {
         let mut policy = policy_enabled();
         assert!(policy.exclude(UpdateTarget::of(&z)));
         let running = vec!["M.App".to_owned()];
-        let planned = plan(&policy, &installed, &updates, IN_WINDOW, &running);
+        let first = planned(&policy, &installed, &updates, IN_WINDOW, &running);
 
-        let names: Vec<&str> = planned
+        let names: Vec<&str> = first
             .candidates
             .iter()
             .map(|(candidate, _)| candidate.app_name.as_str())
             .collect();
         assert_eq!(names, vec!["A.App", "B.App", "B.App", "M.App", "Z.App"]);
-        let selected: Vec<UpdateCandidate> = planned
+        let selected: Vec<UpdateCandidate> = first
             .candidates
             .iter()
             .take_while(|(_, outcome)| matches!(outcome, CandidateOutcome::Selected))
             .map(|(candidate, _)| candidate.clone())
             .collect();
-        assert_eq!(planned.selected, selected);
-        assert_eq!(planned.selected.len(), 3);
+        assert_eq!(first.selected, selected);
+        assert_eq!(first.selected.len(), 3);
+        assert_eq!(first.candidates[1].0.target.provider, ProviderKind::Winget);
+        assert_eq!(first.candidates[2].0.target.provider, ProviderKind::Scoop);
         assert_eq!(
-            planned.candidates[1].0.target.provider,
-            ProviderKind::Winget
-        );
-        assert_eq!(planned.candidates[2].0.target.provider, ProviderKind::Scoop);
-        assert_eq!(
-            outcome_for(&planned, "M.App"),
+            outcome_for(&first, "M.App"),
             CandidateOutcome::Skipped(SkipReason::AppRunning)
         );
         assert_eq!(
-            outcome_for(&planned, "Z.App"),
+            outcome_for(&first, "Z.App"),
             CandidateOutcome::Skipped(SkipReason::Excluded)
         );
 
@@ -539,16 +570,14 @@ mod tests {
         reversed_installed.reverse();
         let mut reversed_updates = updates;
         reversed_updates.reverse();
-        assert_eq!(
-            plan(
-                &policy,
-                &reversed_installed,
-                &reversed_updates,
-                IN_WINDOW,
-                &running
-            ),
-            planned
+        let reordered = planned(
+            &policy,
+            &reversed_installed,
+            &reversed_updates,
+            IN_WINDOW,
+            &running,
         );
+        assert_eq!(reordered, first);
     }
 
     #[test]
@@ -559,7 +588,7 @@ mod tests {
         policy.set_window(MaintenanceWindow::new(23 * 60, 60).expect("valid window"));
 
         // 24h + 30min is 00:30 of the next day, inside 23:00-01:00.
-        let wrapped = plan(
+        let wrapped = planned(
             &policy,
             std::slice::from_ref(&git),
             &updates,
@@ -568,7 +597,7 @@ mod tests {
         );
         assert_eq!(wrapped.selected.len(), 1);
 
-        let daytime = plan(&policy, std::slice::from_ref(&git), &updates, 13 * 60, &[]);
+        let daytime = planned(&policy, std::slice::from_ref(&git), &updates, 13 * 60, &[]);
         assert!(daytime.selected.is_empty());
         assert_eq!(
             outcome_for(&daytime, "Git.Git"),
@@ -580,7 +609,7 @@ mod tests {
     fn one_target_plans_once_even_with_duplicate_observations() {
         let git = instance(ProviderKind::Winget, "winget", "Git.Git", "1.0");
         let updates = vec![reported(git.clone(), "1.1")];
-        let planned = plan(
+        let planned = planned(
             &policy_enabled(),
             &[git.clone(), git],
             &updates,
@@ -602,6 +631,7 @@ mod tests {
             IN_WINDOW,
             &[],
             &|_| UpdateInteractions {
+                interactions_known: true,
                 new_terms: true,
                 requires_elevation: true,
                 requires_interaction: true,
@@ -633,7 +663,7 @@ mod tests {
 
     #[test]
     fn empty_inputs_produce_an_empty_plan() {
-        let planned = plan(&policy_enabled(), &[], &[], IN_WINDOW, &[]);
+        let planned = planned(&policy_enabled(), &[], &[], IN_WINDOW, &[]);
         assert_eq!(
             planned,
             UpdatePlan {
