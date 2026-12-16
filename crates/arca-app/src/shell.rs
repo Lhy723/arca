@@ -3887,6 +3887,12 @@ impl Shell {
                             .text_color(theme.muted_foreground)
                             .child(format!("{} / {}", self.visible.len(), apps.len())),
                     )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground.opacity(0.8))
+                            .child(self.t("↑↓ select · Enter open · Esc close")),
+                    )
                     .child(div().flex_1())
                     .child(self.source_filter_buttons(cx));
                 if self.visible.is_empty() {

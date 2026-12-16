@@ -38,6 +38,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "All" => "全部",
             "All sources" => "全部来源",
             "No result comes from this source." => "没有来自该来源的结果。",
+            "↑↓ select · Enter open · Esc close" => "↑↓ 选择 · 回车打开 · Esc 关闭",
             "With updates" => "有更新",
             "Excluded" => "已排除",
             "No installation matches this filter." => "没有符合此筛选条件的安装。",
