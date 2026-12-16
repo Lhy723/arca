@@ -11,9 +11,9 @@ use std::rc::Rc;
 use crate::i18n;
 use arca_core::{
     Appearance, AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, Consent, Decision,
-    IdentityRegistry, InstallScope, InstalledInstance, Language, OperationKind, OperationRequest,
-    Ownership, PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind, Selection,
-    SourceKey, UpdateInteractions, UpdateTarget, select,
+    IdentityRegistry, InstallScope, InstalledInstance, Language, MaintenanceWindow, OperationKind,
+    OperationRequest, Ownership, PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind,
+    Selection, SourceKey, UpdateInteractions, UpdateTarget, select,
 };
 use arca_runtime::{AuditRecord, PassPaths};
 use arca_service::{JobOutcome, OperationService};
@@ -1191,7 +1191,31 @@ impl Shell {
         if let Some(store) = &self.preference_store {
             let _ = store.save(&self.preferences);
         }
-        // Re-evaluate rows against the new policy without another network round.
+        self.reevaluate_updates();
+        cx.notify();
+    }
+
+    /// Shifts the maintenance window by whole hours, keeping its current length.
+    fn shift_window(&mut self, delta_hours: i32, cx: &mut Context<Self>) {
+        let window = self.preferences.update_policy().window();
+        let Some((start, end)) =
+            shifted_window(window.start_minute(), window.end_minute(), delta_hours)
+        else {
+            return;
+        };
+        let Some(window) = MaintenanceWindow::new(start, end) else {
+            return;
+        };
+        self.preferences.update_policy_mut().set_window(window);
+        if let Some(store) = &self.preference_store {
+            let _ = store.save(&self.preferences);
+        }
+        self.reevaluate_updates();
+        cx.notify();
+    }
+
+    /// Re-evaluates rows against the current policy without another network round.
+    fn reevaluate_updates(&mut self) {
         if let Updates::Ready(rows) = &mut self.updates {
             for row in rows.iter_mut() {
                 row.decision = self.preferences.update_policy().evaluate(
@@ -1202,7 +1226,6 @@ impl Shell {
                 );
             }
         }
-        cx.notify();
     }
 
     fn persist_preferences(&self, cx: &mut Context<Self>) {
@@ -2777,6 +2800,34 @@ impl Shell {
                                     },
                                 )),
                         )
+                        .child(
+                            Button::new("window-earlier")
+                                .ghost()
+                                .small()
+                                .label(self.t("Earlier"))
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.shift_window(-1, cx);
+                                    },
+                                )),
+                        )
+                        .child(
+                            Button::new("window-later")
+                                .ghost()
+                                .small()
+                                .label(self.t("Later"))
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.shift_window(1, cx);
+                                    },
+                                )),
+                        )
                         .child(div().text_xs().text_color(theme.muted_foreground).child(
                             i18n::fill(
                                 self.t("Window {start}–{end} · {count} exact exclusions"),
@@ -3176,6 +3227,17 @@ impl Shell {
     }
 }
 
+/// Shifts a maintenance window by whole hours, wrapping at midnight and keeping
+/// its length. A degenerate window is treated as the default two hours.
+fn shifted_window(start: u16, end: u16, delta_hours: i32) -> Option<(u16, u16)> {
+    let start = i32::from(start);
+    let length = (i32::from(end) - start).rem_euclid(24 * 60);
+    let length = if length == 0 { 2 * 60 } else { length };
+    let new_start = (start + delta_hours * 60).rem_euclid(24 * 60);
+    let new_end = (new_start + length).rem_euclid(24 * 60);
+    Some((u16::try_from(new_start).ok()?, u16::try_from(new_end).ok()?))
+}
+
 /// Moves a keyboard cursor inside a list of `len` rows, clamping at both ends.
 fn advance_selection(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
     if len == 0 {
@@ -3312,7 +3374,7 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{advance_selection, is_openable_url};
+    use super::{advance_selection, is_openable_url, shifted_window};
 
     #[test]
     fn selection_starts_and_clamps_within_the_list() {
@@ -3322,6 +3384,14 @@ mod tests {
         assert_eq!(advance_selection(Some(0), 3, -1), Some(0));
         assert_eq!(advance_selection(Some(2), 3, 1), Some(2));
         assert_eq!(advance_selection(Some(1), 3, 1), Some(2));
+    }
+
+    #[test]
+    fn maintenance_window_shifts_with_wrap_around() {
+        assert_eq!(shifted_window(180, 300, 1), Some((240, 360)));
+        assert_eq!(shifted_window(180, 300, -1), Some((120, 240)));
+        assert_eq!(shifted_window(60, 180, -2), Some((1380, 60)));
+        assert_eq!(shifted_window(180, 180, 1), Some((240, 360)));
     }
 
     #[test]

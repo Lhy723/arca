@@ -301,6 +301,8 @@ Host re-check after the filter and keyboard work: `全部来源 / WinGet / 应�
 
 **Performance baseline (2026-12-16, release build, host).** `ARCA_DIAGNOSTICS=1` writes local JSONL timing records to `%LOCALAPPDATA%\Arca\logs\diagnostics.jsonl` and never affects behaviour otherwise. Measured on this host (Windows 11 26300, Rust 1.100 release, 28.7 MB exe): first shell 251 ms after process start; `git` search 1.27 s and `7zip` 1.08 s across three sources, with one `vlc` query at 5.13 s (Store query outlier); idle working set 84.3 MB after those searches. These are single observations, not a benchmark suite; the outlier needs provider-level attribution before it can be called a defect.
 
+**M2A window editing (2026-12-16, host-verified).** Settings shifts the maintenance window by whole hours (`Earlier`/`Later`), keeping its length and wrapping at midnight; the change saves immediately and the planned Task Scheduler time follows. Host evidence: `Later` persisted 240–360 (04:00–06:00), `Earlier` moved it back to 120–240, then one `Later` restored the default 180–300; the file was the only state touched and no task was registered. Arbitrary minute-level editing is not exposed.
+
 **Gate:** WinGet community, Scoop and Microsoft Store each meet their approved capability contract in authorized real Windows smoke tests; guided setup and unavailable-source recovery are verified. Mixed-source results display coherently without unsafe identity merges; operations route to exact sources; existing installs are not silently converted or duplicated. Cache/network failures do not destroy previously observed records. A required missing source blocks the formal release.
 
 ### M2A — Automatic update policy and execution

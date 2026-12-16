@@ -51,6 +51,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Advanced mode — show package ids, providers and exact identity" => {
                 "高级模式 — 显示包 ID、提供程序与精确身份"
             }
+            "Earlier" => "更早",
+            "Later" => "更晚",
             "Automatic installation: Off" => "自动安装：关闭",
             "Automatic installation: On" => "自动安装：开启",
             "Always use this source" => "始终使用此来源",
