@@ -334,6 +334,29 @@ mod tests {
     }
 
     #[test]
+    fn every_skip_reason_is_translated() {
+        use arca_core::SkipReason;
+        let reasons = [
+            SkipReason::Disabled,
+            SkipReason::UnknownOwnership,
+            SkipReason::Excluded,
+            SkipReason::OutsideWindow,
+            SkipReason::NoAvailableUpdate,
+            SkipReason::InteractiveInstaller,
+            SkipReason::ElevationRequired,
+            SkipReason::NewTerms,
+            SkipReason::AppRunning,
+        ];
+        for reason in reasons {
+            assert_ne!(
+                tr(Language::ZhCn, reason.message()),
+                reason.message(),
+                "missing zh-CN translation for {reason:?}"
+            );
+        }
+    }
+
+    #[test]
     fn fill_replaces_named_placeholders() {
         assert_eq!(
             fill(
