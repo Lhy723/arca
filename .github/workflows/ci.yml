@@ -41,3 +41,6 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      - name: Build release app
+        run: cargo build --release -p arca-app --locked

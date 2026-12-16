@@ -26,6 +26,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+`cargo build --release -p arca-app` produces `target/release/arca-app.exe` (28.6 MB on the verified host, optimized, not compressed or packaged) and renders the same shell as the debug build.
+
 `arca-worker --dry-run` evaluates the automatic-update policy against `winget upgrade` and appends durable audit records without asking the provider to mutate anything.
 
 CI (`.github/workflows/ci.yml`) runs the four checks on `windows-latest` with Rust 1.100.1. The workflow file is committed but has not been observed running on GitHub Actions.
