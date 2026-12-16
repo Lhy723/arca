@@ -3,6 +3,7 @@
 //! This is not a product provider and never talks to a package manager.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::job::OperationKind;
 use crate::package::{
@@ -21,7 +22,9 @@ pub struct MutationRecord {
     pub version: Option<String>,
 }
 
-#[derive(Debug)]
+/// Shared state is behind `Rc` so clones keep recording into the same
+/// inventory and mutation log, which is what tests and UI previews expect.
+#[derive(Clone, Debug)]
 pub struct FakeProvider {
     kind: ProviderKind,
     capabilities: ProviderCapabilities,
@@ -29,11 +32,11 @@ pub struct FakeProvider {
     pub catalog: Vec<CatalogDetails>,
     pub search_error: Option<ProviderError>,
     pub installed_error: Option<ProviderError>,
-    installed: RefCell<Vec<InstalledInstance>>,
-    mutations: RefCell<Vec<MutationRecord>>,
-    updates: RefCell<Vec<AvailableUpdate>>,
-    mutation_error: RefCell<Option<ProviderError>>,
-    searches: RefCell<Vec<String>>,
+    installed: Rc<RefCell<Vec<InstalledInstance>>>,
+    mutations: Rc<RefCell<Vec<MutationRecord>>>,
+    updates: Rc<RefCell<Vec<AvailableUpdate>>>,
+    mutation_error: Rc<RefCell<Option<ProviderError>>>,
+    searches: Rc<RefCell<Vec<String>>>,
 }
 
 impl FakeProvider {
@@ -47,11 +50,11 @@ impl FakeProvider {
             catalog: Vec::new(),
             search_error: None,
             installed_error: None,
-            installed: RefCell::new(Vec::new()),
-            mutations: RefCell::new(Vec::new()),
-            updates: RefCell::new(Vec::new()),
-            mutation_error: RefCell::new(None),
-            searches: RefCell::new(Vec::new()),
+            installed: Rc::new(RefCell::new(Vec::new())),
+            mutations: Rc::new(RefCell::new(Vec::new())),
+            updates: Rc::new(RefCell::new(Vec::new())),
+            mutation_error: Rc::new(RefCell::new(None)),
+            searches: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -70,13 +73,13 @@ impl FakeProvider {
         self
     }
 
-    pub fn with_installed(mut self, installed: Vec<InstalledInstance>) -> Self {
-        self.installed = RefCell::new(installed);
+    pub fn with_installed(self, installed: Vec<InstalledInstance>) -> Self {
+        *self.installed.borrow_mut() = installed;
         self
     }
 
-    pub fn with_updates(mut self, updates: Vec<AvailableUpdate>) -> Self {
-        self.updates = RefCell::new(updates);
+    pub fn with_updates(self, updates: Vec<AvailableUpdate>) -> Self {
+        *self.updates.borrow_mut() = updates;
         self
     }
 

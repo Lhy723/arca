@@ -67,6 +67,16 @@ pub fn acquire_mutation_lock(paths: &PassPaths) -> Result<Option<PassClaim>, Sto
 }
 
 pub fn run_pass_at(options: WorkerOptions, paths: &PassPaths) -> PassReport {
+    run_pass_with(WingetProvider::new(SystemCommandRunner), options, paths)
+}
+
+/// Pass entry point for any provider, so tests can exercise the full flow
+/// (claim, policy, execution, reconciliation, audit) without a live manager.
+pub fn run_pass_with<P: PackageProvider + Clone>(
+    provider: P,
+    options: WorkerOptions,
+    paths: &PassPaths,
+) -> PassReport {
     let claim = match PassClaim::acquire(&paths.claim, claim::now_unix()) {
         Ok(Some(claim)) => claim,
         Ok(None) => {
@@ -94,18 +104,18 @@ pub fn run_pass_at(options: WorkerOptions, paths: &PassPaths) -> PassReport {
         };
     }
 
-    let report = check_and_apply(options, &policy, &paths.audit, claim::now_unix());
+    let report = check_and_apply(provider, options, &policy, &paths.audit, claim::now_unix());
     let _ = claim.release();
     report
 }
 
-fn check_and_apply(
+fn check_and_apply<P: PackageProvider + Clone>(
+    provider: P,
     options: WorkerOptions,
     policy: &UpdatePolicy,
     audit: &AuditLog,
     now_unix: u64,
 ) -> PassReport {
-    let provider = WingetProvider::new(SystemCommandRunner);
     let service = OperationService::new(provider.clone());
     let updates = match provider.updates() {
         Ok(updates) => updates,
@@ -136,8 +146,8 @@ fn check_and_apply(
     report
 }
 
-fn apply_one(
-    service: &OperationService<WingetProvider<SystemCommandRunner>>,
+fn apply_one<P: PackageProvider + Clone>(
+    service: &OperationService<P>,
     entry: &PlannedUpdate,
     now_unix: u64,
 ) -> AuditRecord {
@@ -309,6 +319,7 @@ unsafe extern "system" {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arca_core::MaintenanceWindow;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -335,6 +346,63 @@ mod tests {
         assert!(acquire_mutation_lock(&paths).expect("claim").is_none());
         drop(held);
         assert!(acquire_mutation_lock(&paths).expect("claim").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn enabled_preferences(path: &std::path::Path) {
+        let store = PreferenceStore::at(path.to_path_buf());
+        let mut preferences = Preferences::default();
+        if let Some(window) = MaintenanceWindow::new(0, 1_439) {
+            preferences.update_policy_mut().set_window(window);
+        }
+        preferences.update_policy_mut().set_automatic_install(true);
+        store.save(&preferences).expect("save");
+    }
+
+    #[test]
+    fn a_fake_pass_updates_observes_and_records() {
+        use arca_core::fake::FakeProvider;
+        use arca_core::{
+            AvailableUpdate, InstallScope, InstalledInstance, Ownership, PackageId, PackageRef,
+            ProviderCapabilities, ProviderKind, SourceId,
+        };
+
+        let dir = temp_dir("fake-pass");
+        let paths = PassPaths {
+            preferences: dir.join("preferences.json"),
+            claim: dir.join("update-pass.lock"),
+            audit: AuditLog::at(dir.join("operations.jsonl")),
+        };
+        enabled_preferences(&paths.preferences);
+        let instance = InstalledInstance {
+            package: PackageRef::new(
+                ProviderKind::Winget,
+                SourceId::new("winget").expect("source"),
+                PackageId::new("Git.Git").expect("id"),
+            ),
+            installed_version: "1.0.0".to_owned(),
+            scope: InstallScope::Unknown,
+            ownership: Ownership::Observed {
+                provider: ProviderKind::Winget,
+            },
+        };
+        let mut capabilities = ProviderCapabilities::read_only();
+        capabilities.update = true;
+        let provider = FakeProvider::new(ProviderKind::Winget)
+            .with_capabilities(capabilities)
+            .with_installed(vec![instance.clone()])
+            .with_updates(vec![AvailableUpdate {
+                instance,
+                available_version: "2.0.0".to_owned(),
+            }]);
+        let report = run_pass_with(provider.clone(), WorkerOptions::default(), &paths);
+        assert!(matches!(report.outcome, PassOutcome::Ran(_)));
+        assert_eq!(report.executed.len(), 1);
+        assert_eq!(provider.mutations().len(), 1);
+        let recorded = paths.audit.records().expect("audit");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].state, "succeeded");
+        assert_eq!(recorded[0].version.as_deref(), Some("2.0.0"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
