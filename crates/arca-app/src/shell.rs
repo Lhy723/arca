@@ -55,6 +55,17 @@ enum Section {
     Settings,
 }
 
+/// Which lists an operation's completion must reload. The library always is,
+/// because ownership decides what a row may offer; the update list only when
+/// it is the section on screen, because a hidden list reloads when it is next
+/// opened and re-checking every manager costs seconds.
+fn lists_to_reload(section: Section) -> (bool, bool) {
+    match section {
+        Section::Updates => (true, true),
+        Section::Discover | Section::Library | Section::Tasks | Section::Settings => (true, false),
+    }
+}
+
 impl Section {
     fn label(self) -> &'static str {
         match self {
@@ -1014,10 +1025,19 @@ impl Shell {
             let outcome = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
                 shell.action = Action::Finished { outcome };
-                // Re-read the device now: the detail pane and the library rows
-                // must stop offering the operation that just ran.
-                shell.load_library(cx);
-                shell.updates = Updates::Idle;
+                // Re-read the device now: the detail pane and the visible list
+                // must stop offering the operation that just ran. A list that
+                // is on screen reloads right away; otherwise it reloads when
+                // the section is next opened.
+                let (library, updates) = lists_to_reload(shell.section);
+                if library {
+                    shell.load_library(cx);
+                }
+                if updates {
+                    shell.load_updates(cx);
+                } else {
+                    shell.updates = Updates::Idle;
+                }
                 cx.notify();
             });
         })
@@ -4714,9 +4734,9 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{
-        DetailOffer, EscapeAction, LibraryFilter, Updates, advance_selection, detail_offer,
-        escape_action, installed_in, instance_visible, is_openable_url, shifted_window,
-        store_page_url, uninstall_available,
+        DetailOffer, EscapeAction, LibraryFilter, Section, Updates, advance_selection,
+        detail_offer, escape_action, installed_in, instance_visible, is_openable_url,
+        lists_to_reload, shifted_window, store_page_url, uninstall_available,
     };
     use arca_core::{
         InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
@@ -4786,6 +4806,18 @@ mod tests {
             ),
             "the same native id from another provider is a different package"
         );
+    }
+
+    #[test]
+    fn only_the_visible_update_list_reloads_after_an_operation() {
+        // The library always re-reads, because ownership decides what its rows
+        // may offer. The update list re-checks only when it is on screen; a
+        // hidden one reloads when it is next opened.
+        assert_eq!(lists_to_reload(Section::Updates), (true, true));
+        assert_eq!(lists_to_reload(Section::Library), (true, false));
+        assert_eq!(lists_to_reload(Section::Discover), (true, false));
+        assert_eq!(lists_to_reload(Section::Tasks), (true, false));
+        assert_eq!(lists_to_reload(Section::Settings), (true, false));
     }
 
     #[test]
