@@ -20,6 +20,8 @@ pub use appearance::Appearance;
 pub use grouping::{CanonicalKey, IdentityRegistry, MappingError};
 pub use job::{Consent, JobState, OperationKind, OperationRequest};
 pub use language::{Language, RELEASE_LANGUAGES};
+pub use mappings::MappingError as CommunityMappingError;
+pub use mappings::{COMMUNITY_MAPPINGS_VERSION, CommunityMappings, MappingGroup};
 pub use package::{
     Architecture, AvailableUpdate, CatalogApp, CatalogDetails, IdentityError, InstallScope,
     InstalledInstance, Ownership, PackageId, PackageRef, ProviderKind, SourceId,

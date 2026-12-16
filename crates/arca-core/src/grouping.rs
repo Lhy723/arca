@@ -140,6 +140,52 @@ impl IdentityRegistry {
             .find(|entry| same_package(&entry.package, package))
     }
 
+    /// Loads validated mapping groups into the registry.
+    ///
+    /// Each group's first member is its canonical key, so per-app source
+    /// overrides stored under that key survive display-label edits. `overrides`
+    /// loads the groups as user overrides, which win over bundled entries for
+    /// the same source-qualified package.
+    pub fn apply_groups(
+        &mut self,
+        groups: &[MappingGroup],
+        overrides: bool,
+    ) -> Result<(), MappingError> {
+        for group in groups {
+            let Some(first) = group.members.first() else {
+                continue;
+            };
+            let key =
+                CanonicalKey::new(format!("{}:{}:{}", first.provider, first.source, first.id))?;
+            if overrides {
+                // A user group replaces every bundled group it touches, so a
+                // member left out of the user's group is no longer merged.
+                let replaced: Vec<CanonicalKey> = group
+                    .members
+                    .iter()
+                    .filter_map(|member| {
+                        self.bundled
+                            .iter()
+                            .find(|entry| same_package(&entry.package, member))
+                            .map(|entry| entry.canonical.clone())
+                    })
+                    .collect();
+                for key in replaced {
+                    self.bundled.retain(|entry| entry.canonical != key);
+                }
+            }
+            for member in &group.members {
+                let display = Some(group.label.clone());
+                if overrides {
+                    self.add_override(key.clone(), display, member.clone())?;
+                } else {
+                    self.add_bundled(key.clone(), display, member.clone())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The mapping key that a per-app override would use for this offering.
     pub fn override_key_for(&self, package: &PackageRef) -> Option<&CanonicalKey> {
         self.canonical_for(package).map(|entry| &entry.canonical)
