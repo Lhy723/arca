@@ -37,6 +37,12 @@ Rules that come with this decision:
 - Provisional minimum build: **22000 (Windows 11 21H2)** with Solid background guaranteed. Upstream GPUI applies Acrylic (`Blurred`) when the build supports the accent API (>= 17763 observed in `gpui_platform_windows`) and Mica only for >= 22621 (`DWMSBT_MAINWINDOW`). Arca therefore plans Solid + Acrylic on 22000–22620, Solid + Acrylic + Mica from 22621.
 - **Unverified:** only build 26300 was tested. Verification matrix still owed: 22000, 22621/22631, 26100+, Remote Desktop sessions, Windows "transparency effects" off, contrast with light/dark themes and non-default wallpapers, and no-GPU/fallback rendering. Until that matrix exists, Q05 stays open and the M0 gate stays unverified for that item.
 
+## Maintainer decision — no VM available (2026-12-16)
+
+- The maintainer stated that no Windows VM exists and VM verification is not to be performed.
+- Consequence: the VM-dependent items stay **unverified and recorded as accepted risk for development only** — Q05 build matrix, guided-setup VM runs, M0/M1 mutation gates, store entitlement/install semantics. They are not silently checked off and remain release gates.
+- Development continues with read-only code and fixtures on the host; mutation-capable code paths may be written but must not be exercised on the host.
+
 ## Host-state record (developer machine, authorized)
 
 - 2026-12-16, after explicit user authorization (`我授权`): Scoop `v0.6.0` installed per-user from the official installer to `C:\Users\87390\scoop`; one `HKCU` `PATH` entry (`...\scoop\shims`) added by the installer. No admin elevation, no machine-wide setting, no execution-policy change (CurrentUser was already `RemoteSigned`).
