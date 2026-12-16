@@ -200,6 +200,9 @@ pub(crate) struct Shell {
     source_filter: Option<ProviderKind>,
     /// Indices into the ready catalog that pass the provider filter.
     visible: Vec<usize>,
+    /// Keyboard cursor inside `visible`, when the result list has focus.
+    selected: Option<usize>,
+    list_focus: FocusHandle,
     health: Health,
     detail: Detail,
     action: Action,
@@ -312,6 +315,8 @@ impl Shell {
             catalog: Catalog::Idle,
             source_filter: None,
             visible: Vec::new(),
+            selected: None,
+            list_focus: cx.focus_handle(),
             health: Health::Probing,
             detail: Detail::Closed,
             action: Action::None,
@@ -508,6 +513,28 @@ impl Shell {
         self.list_scroll
             .scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
         cx.notify();
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.visible.is_empty() {
+            return;
+        }
+        self.selected = advance_selection(self.selected, self.visible.len(), delta);
+        if let Some(position) = self.selected {
+            self.list_scroll
+                .scroll_to_item(position, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    fn activate_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(position) = self.selected else {
+            return;
+        };
+        let Some(original) = self.visible.get(position).copied() else {
+            return;
+        };
+        self.open_details(original, cx);
     }
 
     fn source_filter_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1502,6 +1529,7 @@ impl Shell {
         index: usize,
         advanced: bool,
         language: Language,
+        selected: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1534,6 +1562,7 @@ impl Shell {
             .cursor_pointer()
             .border_b_1()
             .border_color(theme.border.opacity(0.6))
+            .when(selected, |row| row.bg(theme.accent.opacity(0.18)))
             .hover(|style| style.bg(theme.secondary.opacity(0.35)))
             .id(format!("catalog-row-{index}"))
             .on_click(cx.listener(
@@ -3074,6 +3103,24 @@ impl Shell {
                 let item_sizes = catalog::item_sizes(self.visible.len());
                 v_flex()
                     .size_full()
+                    .id("catalog-panel")
+                    .focusable()
+                    .tab_stop(true)
+                    .track_focus(&self.list_focus)
+                    .on_key_down(cx.listener(
+                        |this: &mut Shell,
+                         event: &KeyDownEvent,
+                         _: &mut Window,
+                         cx: &mut Context<Shell>| {
+                            match event.keystroke.key.as_str() {
+                                "down" => this.move_selection(1, cx),
+                                "up" => this.move_selection(-1, cx),
+                                "enter" => this.activate_selection(cx),
+                                "escape" => this.close_details(cx),
+                                _ => {}
+                            }
+                        },
+                    ))
                     .child(header)
                     .child(
                         v_virtual_list(
@@ -3094,12 +3141,14 @@ impl Shell {
                                     .filter_map(|index| {
                                         let original = *visible.get(index)?;
                                         let app = apps.get(original)?;
+                                        let selected = this.selected == Some(index);
                                         Some(
                                             Shell::row_element(
                                                 app,
                                                 original,
                                                 advanced,
                                                 this.language,
+                                                selected,
                                                 &theme,
                                                 cx,
                                             )
@@ -3123,6 +3172,18 @@ impl Shell {
             Catalog::Idle => self.render_collections(theme, cx),
         }
     }
+}
+
+/// Moves a keyboard cursor inside a list of `len` rows, clamping at both ends.
+fn advance_selection(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match current {
+        None if delta > 0 => 0,
+        None => len - 1,
+        Some(position) => (position as isize + delta).clamp(0, len as isize - 1) as usize,
+    })
 }
 
 /// Only absolute http(s) links from source metadata may be handed to the OS.
@@ -3249,7 +3310,17 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::is_openable_url;
+    use super::{advance_selection, is_openable_url};
+
+    #[test]
+    fn selection_starts_and_clamps_within_the_list() {
+        assert_eq!(advance_selection(None, 0, 1), None);
+        assert_eq!(advance_selection(None, 3, 1), Some(0));
+        assert_eq!(advance_selection(None, 3, -1), Some(2));
+        assert_eq!(advance_selection(Some(0), 3, -1), Some(0));
+        assert_eq!(advance_selection(Some(2), 3, 1), Some(2));
+        assert_eq!(advance_selection(Some(1), 3, 1), Some(2));
+    }
 
     #[test]
     fn only_absolute_web_links_are_openable() {
