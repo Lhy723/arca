@@ -128,23 +128,42 @@ impl<P: PackageProvider> OperationService<P> {
         })
     }
 
+    /// The single installed instance for `target`, or an error when the source
+    /// reports more than one: the same package can be installed per user and
+    /// per machine, and mutating one of them without being told which is not a
+    /// choice the engine may make.
     fn find(&self, target: &PackageRef) -> Result<Option<InstalledInstance>, ProviderError> {
-        Ok(self
-            .provider
-            .installed()?
-            .into_iter()
-            .find(|instance| same_identity(&instance.package, target)))
+        Self::single(self.provider.installed()?, target)
     }
 
     fn observe(&self, target: &PackageRef) -> Option<InstalledInstance> {
-        self.provider.installed().ok().and_then(|instances| {
-            instances
-                .into_iter()
-                .find(|instance| same_identity(&instance.package, target))
-        })
+        self.provider
+            .installed()
+            .ok()
+            .and_then(|instances| Self::single(instances, target).ok().flatten())
+    }
+
+    fn single(
+        instances: Vec<InstalledInstance>,
+        target: &PackageRef,
+    ) -> Result<Option<InstalledInstance>, ProviderError> {
+        let mut matches: Vec<InstalledInstance> = instances
+            .into_iter()
+            .filter(|instance| same_identity(&instance.package, target))
+            .collect();
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(matches.pop()),
+            candidates => Err(ProviderError::Ambiguous { candidates }),
+        }
     }
 }
 
+/// Whether two references name the same installation.
+///
+/// Scope is deliberately not part of this predicate: no installed provider
+/// reports a scope, so adding it here would reject every instance instead of
+/// disambiguating one. Ambiguity is handled by [`OperationServiceImpl::single`].
 fn same_identity(candidate: &PackageRef, requested: &PackageRef) -> bool {
     candidate.provider == requested.provider
         && candidate.source == requested.source
@@ -257,6 +276,26 @@ mod tests {
                 provider: ProviderKind::Winget,
             },
         }
+    }
+
+    #[test]
+    fn two_installations_of_one_package_are_never_guessed_between() {
+        // A per-user and a per-machine installation share the exact identity
+        // the provider reports; mutating one of them silently would change a
+        // scope the user never chose.
+        let first = installed("1.0.0");
+        let mut second = installed("2.0.0");
+        second.scope = InstallScope::User;
+        let provider = provider().with_installed(vec![first, second]);
+        let service = OperationService::new(provider.clone());
+        let request = make_request(OperationKind::Uninstall, None);
+        let consent = Consent::grant(&request);
+
+        assert_eq!(
+            service.execute(&request, &consent).unwrap_err(),
+            ServiceError::Provider(ProviderError::Ambiguous { candidates: 2 })
+        );
+        assert!(provider.mutations().is_empty());
     }
 
     #[test]

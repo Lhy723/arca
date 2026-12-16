@@ -171,6 +171,23 @@ enum Detail {
 }
 
 /// A consequential action waiting for, running, or settling.
+/// A token per loader, so a completion that arrives after a newer load began
+/// cannot overwrite the newer state with what it read earlier.
+#[derive(Default)]
+struct LoadGeneration(u64);
+
+impl LoadGeneration {
+    /// Starts a load and returns the token its completion must present.
+    fn begin(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+
+    fn is_current(&self, token: u64) -> bool {
+        self.0 == token
+    }
+}
+
 enum Action {
     None,
     Confirming {
@@ -179,6 +196,9 @@ enum Action {
     },
     Running {
         request: OperationRequest,
+        /// The attempt this callback belongs to; a completion for any other
+        /// attempt is ignored instead of replacing newer state.
+        generation: u64,
     },
     Finished {
         outcome: Result<JobOutcome, String>,
@@ -294,13 +314,18 @@ pub(crate) struct Shell {
     detail: Detail,
     action: Action,
     library: Library,
+    library_generation: LoadGeneration,
     updates: Updates,
+    updates_generation: LoadGeneration,
     library_filter: LibraryFilter,
     tasks: Tasks,
+    tasks_generation: LoadGeneration,
     /// Incremented per submitted search; completions for older queries are dropped.
     generation: u64,
     /// Incremented per opened detail; stale details never replace a newer one.
     detail_generation: u64,
+    /// Incremented per confirmed operation; stale completions never land.
+    action_generation: u64,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     list_scroll: VirtualListScrollHandle,
     /// Identity mappings used to group offerings from different sources.
@@ -344,6 +369,7 @@ pub(crate) struct Shell {
     tray: Option<Tray>,
     /// Arca's own Task Scheduler task, as last read from this account.
     scheduler: SchedulerState,
+    scheduler_generation: LoadGeneration,
     /// A confirmed Task Scheduler change that has not run yet.
     scheduler_intent: Option<SchedulerIntent>,
     /// The last Task Scheduler outcome, shown beside the mode controls.
@@ -455,11 +481,15 @@ impl Shell {
             detail: Detail::Closed,
             action: Action::None,
             library: Library::Idle,
+            library_generation: LoadGeneration::default(),
             updates: Updates::Idle,
+            updates_generation: LoadGeneration::default(),
             library_filter: LibraryFilter::All,
             tasks: Tasks::Idle,
+            tasks_generation: LoadGeneration::default(),
             generation: 0,
             detail_generation: 0,
+            action_generation: 0,
             item_sizes: catalog::item_sizes(0),
             list_scroll: VirtualListScrollHandle::new(),
             registry,
@@ -483,6 +513,7 @@ impl Shell {
             closed_window,
             tray: None,
             scheduler: SchedulerState::Idle,
+            scheduler_generation: LoadGeneration::default(),
             scheduler_intent: None,
             scheduler_note: None,
         };
@@ -917,7 +948,11 @@ impl Shell {
     fn close_details(&mut self, cx: &mut Context<Self>) {
         self.detail_generation += 1;
         self.detail = Detail::Closed;
-        self.action = Action::None;
+        // A running operation keeps its card: it still describes something the
+        // device is doing, and the completion needs an owner to report to.
+        if !matches!(self.action, Action::Running { .. }) {
+            self.action = Action::None;
+        }
         cx.notify();
     }
 
@@ -978,10 +1013,12 @@ impl Shell {
         };
         let package = details.package.clone();
         let version = details.version.clone();
+        // The card says "offers <version>"; the request must carry it so the
+        // preview shows `--version` and reconciliation rejects a different one.
         self.start_operation(
             OperationKind::Update,
             &package,
-            None,
+            version.clone(),
             installed.scope,
             version,
             cx,
@@ -999,8 +1036,11 @@ impl Shell {
             return;
         };
         let request = request.clone();
+        self.action_generation += 1;
+        let generation = self.action_generation;
         self.action = Action::Running {
             request: request.clone(),
+            generation,
         };
         cx.notify();
 
@@ -1024,6 +1064,13 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
+                // Closing the window's detail pane, opening another one or
+                // starting a second operation all move the state on; a late
+                // completion must not speak for the operation now shown.
+                if !matches!(shell.action, Action::Running { request: _, generation: current } if current == generation)
+                {
+                    return;
+                }
                 shell.action = Action::Finished { outcome };
                 // Re-read the device now: the detail pane and the visible list
                 // must stop offering the operation that just ran. A list that
@@ -1095,6 +1142,7 @@ impl Shell {
     /// Reads the append-only audit log so past decisions stay visible.
     fn load_tasks(&mut self, cx: &mut Context<Self>) {
         self.tasks = Tasks::Loading;
+        let generation = self.tasks_generation.begin();
         cx.notify();
         let read = cx.background_executor().spawn(async move {
             PassPaths::discover()
@@ -1105,6 +1153,9 @@ impl Shell {
             let loaded = read.await;
             let _ = this
                 .update(cx, |shell: &mut Shell, cx| {
+                    if !shell.tasks_generation.is_current(generation) {
+                        return;
+                    }
                     shell.tasks = match loaded {
                         Ok(mut records) => {
                             records.reverse();
@@ -1122,6 +1173,7 @@ impl Shell {
 
     fn load_library(&mut self, cx: &mut Context<Self>) {
         self.library = Library::Loading;
+        let generation = self.library_generation.begin();
         cx.notify();
         let task = cx
             .background_executor()
@@ -1129,6 +1181,9 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let inventory = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if !shell.library_generation.is_current(generation) {
+                    return;
+                }
                 // Every source failing is the only case where an older
                 // observation is more useful than the current one.
                 let cached = (inventory.instances.is_empty() && !inventory.failures.is_empty())
@@ -1276,6 +1331,7 @@ impl Shell {
     /// Reads Arca's task off the UI thread; the machine is the only source of truth.
     fn refresh_scheduler(&mut self, cx: &mut Context<Self>) {
         self.scheduler = SchedulerState::Reading;
+        let generation = self.scheduler_generation.begin();
         cx.notify();
         let task = cx
             .background_executor()
@@ -1283,6 +1339,9 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if !shell.scheduler_generation.is_current(generation) {
+                    return;
+                }
                 shell.scheduler = match outcome {
                     arca_runtime::TaskQuery::Registered(task) => SchedulerState::Registered(task),
                     arca_runtime::TaskQuery::Missing => SchedulerState::Missing,
@@ -1794,11 +1853,15 @@ impl Shell {
     /// Checks the sources for updates, then evaluates the automatic policy.
     fn load_updates(&mut self, cx: &mut Context<Self>) {
         self.updates = Updates::Loading;
+        let generation = self.updates_generation.begin();
         cx.notify();
         let task = cx.background_executor().spawn(async { catalog::updates() });
         cx.spawn(async move |this, cx| {
             let sources = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if !shell.updates_generation.is_current(generation) {
+                    return;
+                }
                 let mut rows = Vec::new();
                 let mut failures = Vec::new();
                 for source in sources {
@@ -1853,6 +1916,7 @@ impl Shell {
         if let Some(store) = &self.preference_store {
             let _ = store.save(&self.preferences);
         }
+        self.reevaluate_updates();
         cx.notify();
     }
 
@@ -1901,16 +1965,17 @@ impl Shell {
         }
     }
 
-    fn persist_preferences(&self, cx: &mut Context<Self>) {
-        let Some(store) = self.preference_store.clone() else {
+    /// Saves preferences in the order they were changed.
+    ///
+    /// The file is a few kilobytes, so writing it inline costs less than a
+    /// background save that could rename an older snapshot over a newer one
+    /// (for example re-enabling automatic installation after the user turned it
+    /// off).
+    fn persist_preferences(&self, _cx: &mut Context<Self>) {
+        let Some(store) = &self.preference_store else {
             return;
         };
-        let preferences = self.preferences.clone();
-        cx.background_executor()
-            .spawn(async move {
-                let _ = store.save(&preferences);
-            })
-            .detach();
+        let _ = store.save(&self.preferences);
     }
 
     fn set_advanced_mode(&mut self, advanced: bool, cx: &mut Context<Self>) {
@@ -2221,7 +2286,7 @@ impl Shell {
                         t("Waiting for confirmation: {id}"),
                         &[("id", request.target.id.as_str())],
                     ),
-                    Action::Running { request } => i18n::fill(
+                    Action::Running { request, .. } => i18n::fill(
                         t("Running {kind} on {id}"),
                         &[
                             ("kind", self.t(request.kind.as_str())),
@@ -3026,7 +3091,7 @@ impl Shell {
                     ("id", request.target.id.as_str()),
                 ],
             )),
-            Action::Running { request } => Some(i18n::fill(
+            Action::Running { request, .. } => Some(i18n::fill(
                 self.t("Running {kind} on {id}. WinGet cannot report reliable progress."),
                 &[
                     ("kind", self.t(request.kind.as_str())),
@@ -3572,7 +3637,7 @@ impl Shell {
                         ),
                 )
                 .into_any_element(),
-            Action::Running { request } => v_flex()
+            Action::Running { request, .. } => v_flex()
                 .gap_2()
                 .child(
                     div()

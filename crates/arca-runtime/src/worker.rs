@@ -4,13 +4,14 @@
 //! immediately before each mutation and records every decision. It never waits
 //! for a prompt and never retries a mutation.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use arca_core::PackageProvider;
 use arca_core::report::redact_path;
 use arca_core::{
-    Consent, InstalledInstance, JobState, OperationKind, OperationRequest, UpdateInteractions,
-    UpdatePolicy,
+    Consent, InstalledInstance, JobState, OperationKind, OperationRequest, PackageRef,
+    UpdateInteractions, UpdatePolicy,
 };
 use arca_providers::{SystemCommandRunner, WingetProvider};
 use arca_service::OperationService;
@@ -144,6 +145,22 @@ fn check_and_apply<P: PackageProvider + Clone>(
     policy: &UpdatePolicy,
 ) -> PassReport {
     let service = OperationService::new(provider.clone());
+    let mut executed = Vec::new();
+
+    // A previous pass may have been interrupted between recording that an
+    // update started and recording how it ended. Decide those from the device
+    // now, before planning anything new.
+    match reconcile_interrupted(&provider, audit, claim::now_unix()) {
+        Ok(records) => executed.extend(records),
+        Err(error) => {
+            let _ = claim.release();
+            return PassReport {
+                outcome: PassOutcome::Failed(error),
+                executed,
+            };
+        }
+    }
+
     let updates = match provider.updates() {
         Ok(updates) => updates,
         Err(error) => {
@@ -152,7 +169,7 @@ fn check_and_apply<P: PackageProvider + Clone>(
         }
     };
     let planned = plan::plan(&updates, policy, minute_of_day(), interactions);
-    let mut executed = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
 
     for entry in &planned {
         if let Err(error) = claim.refresh() {
@@ -166,11 +183,8 @@ fn check_and_apply<P: PackageProvider + Clone>(
         if !entry.is_allowed() {
             let record = skip_record(entry, now_unix);
             if let Err(error) = audit.append(&record) {
-                let _ = claim.release();
-                return PassReport {
-                    outcome: PassOutcome::Failed(error.to_string()),
-                    executed,
-                };
+                executed.push(record);
+                return failed_after(error, executed, claim);
             }
             executed.push(record);
             continue;
@@ -178,11 +192,8 @@ fn check_and_apply<P: PackageProvider + Clone>(
         if options.dry_run {
             let record = dry_run_record(entry, now_unix);
             if let Err(error) = audit.append(&record) {
-                let _ = claim.release();
-                return PassReport {
-                    outcome: PassOutcome::Failed(error.to_string()),
-                    executed,
-                };
+                executed.push(record);
+                return failed_after(error, executed, claim);
             }
             executed.push(record);
             continue;
@@ -206,25 +217,54 @@ fn check_and_apply<P: PackageProvider + Clone>(
         if !entry.is_allowed() {
             let record = skip_record(&entry, now_unix);
             if let Err(error) = audit.append(&record) {
-                let _ = claim.release();
-                return PassReport {
-                    outcome: PassOutcome::Failed(error.to_string()),
-                    executed,
-                };
+                executed.push(record);
+                return failed_after(error, executed, claim);
             }
             executed.push(record);
             continue;
         }
-        let record = apply_one(&service, &entry, now_unix);
-        if let Err(error) = audit.append(&record) {
-            drop(claim);
+        if !seen.insert(target_key(&entry.update.instance)) {
+            let record = refused_record(
+                &entry,
+                now_unix,
+                "the same installation appeared twice in one listing",
+            );
+            if let Err(error) = audit.append(&record) {
+                executed.push(record);
+                return failed_after(error, executed, claim);
+            }
             executed.push(record);
-            return PassReport {
-                outcome: PassOutcome::Failed(error.to_string()),
-                executed,
-            };
+            continue;
         }
-        executed.push(record);
+        // The listing is a snapshot: another manager or the user may have
+        // changed the installation since. Re-read it right before mutating.
+        match recheck(&provider, &entry) {
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                let record = refused_record(&entry, now_unix, &reason);
+                if let Err(error) = audit.append(&record) {
+                    executed.push(record);
+                    return failed_after(error, executed, claim);
+                }
+                executed.push(record);
+                continue;
+            }
+            Err(error) => {
+                let record = failed_record(&entry, now_unix, &error.to_string());
+                if let Err(write_error) = audit.append(&record) {
+                    executed.push(record);
+                    return failed_after(write_error, executed, claim);
+                }
+                executed.push(record);
+                continue;
+            }
+        }
+        match apply_one(&service, &entry, now_unix, audit) {
+            Ok(record) => executed.push(record),
+            Err(error) => {
+                return failed_after(error, executed, claim);
+            }
+        }
     }
 
     let _ = claim.release();
@@ -234,14 +274,80 @@ fn check_and_apply<P: PackageProvider + Clone>(
     }
 }
 
+/// The durable identity of one mutation attempt.
+fn job_id(entry: &PlannedUpdate, now_unix: u64) -> String {
+    format!(
+        "update-{}-{now_unix}",
+        entry.update.instance.package.id.as_str()
+    )
+}
+
+/// A key that names one installation, whatever the offered version is.
+fn target_key(instance: &InstalledInstance) -> String {
+    format!(
+        "{}|{}|{}",
+        instance.package.provider.as_str(),
+        instance.package.source.as_str(),
+        instance.package.id.as_str()
+    )
+}
+
+/// Reads the provider again and says why this entry may no longer be applied.
+///
+/// `None` means the same installation still offers the same version from the
+/// same installed version, so the request the plan built is still true.
+fn recheck<P: PackageProvider>(
+    provider: &P,
+    entry: &PlannedUpdate,
+) -> Result<Option<String>, arca_core::ProviderError> {
+    let observed = provider.updates()?;
+    let key = target_key(&entry.update.instance);
+    let Some(fresh) = observed
+        .iter()
+        .find(|update| target_key(&update.instance) == key)
+    else {
+        return Ok(Some("the update is no longer offered".to_owned()));
+    };
+    if fresh.available_version != entry.update.available_version {
+        return Ok(Some(format!(
+            "the offered version changed from {} to {}",
+            entry.update.available_version, fresh.available_version
+        )));
+    }
+    if fresh.instance.installed_version != entry.update.instance.installed_version {
+        return Ok(Some(format!(
+            "the installed version changed from {} to {}",
+            entry.update.instance.installed_version, fresh.instance.installed_version
+        )));
+    }
+    Ok(None)
+}
+
 fn apply_one<P: PackageProvider + Clone>(
     service: &OperationService<P>,
     entry: &PlannedUpdate,
     now_unix: u64,
-) -> AuditRecord {
+    audit: &AuditLog,
+) -> Result<AuditRecord, StorageError> {
     let update = &entry.update;
     let instance = &update.instance;
     let package = &instance.package;
+    let id = job_id(entry, now_unix);
+    // Persist the attempt before the device can change: a crash between here
+    // and the outcome leaves this record, and the next pass reconciles it
+    // against what the machine actually shows.
+    audit.append(
+        &AuditRecord::for_package(
+            id.clone(),
+            Some(OperationKind::Update),
+            package,
+            Some(update.available_version.as_str()),
+            JobState::Running,
+            Some("the pass started this update and did not record how it ended"),
+        )
+        .at(now_unix),
+    )?;
+
     let request = OperationRequest {
         kind: OperationKind::Update,
         target: package.clone(),
@@ -249,9 +355,9 @@ fn apply_one<P: PackageProvider + Clone>(
         scope: instance.scope,
     };
     let consent = Consent::grant(&request);
-    match service.execute(&request, &consent) {
+    let record = match service.execute(&request, &consent) {
         Ok(outcome) => AuditRecord::for_package(
-            format!("update-{}-{now_unix}", package.id.as_str()),
+            id,
             Some(OperationKind::Update),
             package,
             Some(update.available_version.as_str()),
@@ -260,7 +366,7 @@ fn apply_one<P: PackageProvider + Clone>(
         )
         .at(now_unix),
         Err(error) => AuditRecord::for_package(
-            format!("update-{}-{now_unix}", package.id.as_str()),
+            id,
             Some(OperationKind::Update),
             package,
             Some(update.available_version.as_str()),
@@ -268,6 +374,122 @@ fn apply_one<P: PackageProvider + Clone>(
             Some(&redact_path(&error.to_string())),
         )
         .at(now_unix),
+    };
+    audit.append(&record)?;
+    Ok(record)
+}
+
+/// Closes attempts a previous pass left open, using the device as evidence.
+fn reconcile_interrupted<P: PackageProvider>(
+    provider: &P,
+    audit: &AuditLog,
+    now_unix: u64,
+) -> Result<Vec<AuditRecord>, String> {
+    let records = audit.records().map_err(|error| error.to_string())?;
+    let terminal: std::collections::BTreeSet<&str> = records
+        .iter()
+        .filter(|record| record.state.as_str() != JobState::Running.as_str())
+        .map(|record| record.id.as_str())
+        .collect();
+    let interrupted: Vec<&AuditRecord> = records
+        .iter()
+        .filter(|record| {
+            record.state.as_str() == JobState::Running.as_str()
+                && !terminal.contains(record.id.as_str())
+        })
+        .collect();
+    if interrupted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let installed = provider.installed().map_err(|error| error.to_string())?;
+    let mut reconciled = Vec::new();
+    for record in interrupted {
+        let (Some(provider_kind), Some(source), Some(package_id)) = (
+            record.provider_kind(),
+            record.source_id(),
+            arca_core::PackageId::new(record.package.clone()).ok(),
+        ) else {
+            continue;
+        };
+        let package = PackageRef::new(provider_kind, source, package_id);
+        let seen = installed
+            .iter()
+            .find(|instance| target_key(instance) == target_key_of(&package));
+        let (state, message) = match (seen, record.version.as_deref()) {
+            (Some(instance), Some(version)) if instance.installed_version == version => (
+                JobState::Succeeded,
+                format!("reconciled after an interrupted pass: the device shows {version}"),
+            ),
+            (Some(instance), _) => (
+                JobState::Failed,
+                format!(
+                    "reconciled after an interrupted pass: the device still shows {}",
+                    instance.installed_version
+                ),
+            ),
+            (None, _) => (
+                JobState::Failed,
+                "reconciled after an interrupted pass: nothing is installed".to_owned(),
+            ),
+        };
+        let record = AuditRecord::for_package(
+            record.id.clone(),
+            Some(OperationKind::Update),
+            &package,
+            record.version.as_deref(),
+            state,
+            Some(&message),
+        )
+        .at(now_unix);
+        audit.append(&record).map_err(|error| error.to_string())?;
+        reconciled.push(record);
+    }
+    Ok(reconciled)
+}
+
+fn target_key_of(package: &PackageRef) -> String {
+    format!(
+        "{}|{}|{}",
+        package.provider.as_str(),
+        package.source.as_str(),
+        package.id.as_str()
+    )
+}
+
+/// Records a decision not to mutate, with the reason read from the device.
+fn refused_record(entry: &PlannedUpdate, now_unix: u64, reason: &str) -> AuditRecord {
+    let package = &entry.update.instance.package;
+    AuditRecord::for_package(
+        format!("skip-{}-{now_unix}", package.id.as_str()),
+        None,
+        package,
+        Some(entry.update.available_version.as_str()),
+        JobState::Waiting,
+        Some(reason),
+    )
+    .at(now_unix)
+}
+
+/// Records an attempt that could not even read the device.
+fn failed_record(entry: &PlannedUpdate, now_unix: u64, reason: &str) -> AuditRecord {
+    let package = &entry.update.instance.package;
+    AuditRecord::for_package(
+        format!("update-{}-{now_unix}", package.id.as_str()),
+        Some(OperationKind::Update),
+        package,
+        Some(entry.update.available_version.as_str()),
+        JobState::Failed,
+        Some(&redact_path(reason)),
+    )
+    .at(now_unix)
+}
+
+/// Ends a pass on an audit failure, keeping what was already recorded.
+fn failed_after(error: StorageError, executed: Vec<AuditRecord>, claim: PassClaim) -> PassReport {
+    drop(claim);
+    PassReport {
+        outcome: PassOutcome::Failed(error.to_string()),
+        executed,
     }
 }
 
@@ -511,10 +733,127 @@ mod tests {
         assert_eq!(report.executed.len(), 1);
         assert_eq!(provider.mutations().len(), 1);
         let recorded = paths.audit.records().expect("audit");
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].state, "succeeded");
-        assert_eq!(recorded[0].version.as_deref(), Some("2.0.0"));
+        // The attempt is durable before the mutation and closed after it, so a
+        // crash in between still leaves a record to reconcile.
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].state, "running");
+        assert_eq!(recorded[1].state, "succeeded");
+        assert_eq!(recorded[1].version.as_deref(), Some("2.0.0"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_interrupted_attempt_is_reconciled_from_the_device() {
+        use arca_core::fake::FakeProvider;
+        use arca_core::{
+            InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderKind,
+            SourceId,
+        };
+
+        let dir = temp_dir("reconcile");
+        let paths = PassPaths {
+            preferences: dir.join("preferences.json"),
+            claim: dir.join("update-pass.lock"),
+            audit: AuditLog::at(dir.join("operations.jsonl")),
+        };
+        enabled_preferences(&paths.preferences);
+        let package = PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget").expect("source"),
+            PackageId::new("Git.Git").expect("id"),
+        );
+        // A pass that died after recording the attempt and before its outcome.
+        let attempt = AuditRecord::for_package(
+            "update-Git.Git-1".to_owned(),
+            Some(OperationKind::Update),
+            &package,
+            Some("2.0.0"),
+            JobState::Running,
+            None,
+        )
+        .at(1);
+        paths.audit.append(&attempt).expect("record the attempt");
+        let provider =
+            FakeProvider::new(ProviderKind::Winget).with_installed(vec![InstalledInstance {
+                package,
+                installed_version: "2.0.0".to_owned(),
+                scope: InstallScope::Unknown,
+                ownership: Ownership::Observed {
+                    provider: ProviderKind::Winget,
+                },
+            }]);
+        let report = run_pass_with(provider.clone(), WorkerOptions::default(), &paths);
+        assert!(matches!(report.outcome, PassOutcome::Ran(_)));
+        assert_eq!(report.executed.len(), 1);
+        assert_eq!(report.executed[0].state, "succeeded");
+        assert!(
+            report.executed[0]
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("reconciled")
+        );
+        assert!(
+            provider.mutations().is_empty(),
+            "reconciliation never mutates"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_changed_installation_or_offer_is_refused_before_mutating() {
+        use arca_core::fake::FakeProvider;
+        use arca_core::{
+            AvailableUpdate, InstallScope, InstalledInstance, Ownership, PackageId, PackageRef,
+            ProviderCapabilities, ProviderKind, SourceId,
+        };
+
+        let instance = |version: &str| InstalledInstance {
+            package: PackageRef::new(
+                ProviderKind::Winget,
+                SourceId::new("winget").expect("source"),
+                PackageId::new("Git.Git").expect("id"),
+            ),
+            installed_version: version.to_owned(),
+            scope: InstallScope::Unknown,
+            ownership: Ownership::Observed {
+                provider: ProviderKind::Winget,
+            },
+        };
+        let planned = PlannedUpdate {
+            update: AvailableUpdate {
+                instance: instance("1.0.0"),
+                available_version: "2.0.0".to_owned(),
+            },
+            decision: arca_core::Decision::Allowed {
+                target: arca_core::UpdateTarget::of_ref(&instance("1.0.0").package),
+                from: "1.0.0".to_owned(),
+                to: "2.0.0".to_owned(),
+            },
+        };
+        let mut capabilities = ProviderCapabilities::read_only();
+        capabilities.update = true;
+
+        let unchanged = FakeProvider::new(ProviderKind::Winget)
+            .with_capabilities(capabilities)
+            .with_updates(vec![AvailableUpdate {
+                instance: instance("1.0.0"),
+                available_version: "2.0.0".to_owned(),
+            }]);
+        assert_eq!(recheck(&unchanged, &planned), Ok(None));
+
+        let moved = FakeProvider::new(ProviderKind::Winget)
+            .with_capabilities(capabilities)
+            .with_updates(vec![AvailableUpdate {
+                instance: instance("1.5.0"),
+                available_version: "2.0.0".to_owned(),
+            }]);
+        let reason = recheck(&moved, &planned).expect("read").expect("refused");
+        assert!(reason.contains("installed version changed"), "{reason}");
+
+        let gone = FakeProvider::new(ProviderKind::Winget).with_capabilities(capabilities);
+        let reason = recheck(&gone, &planned).expect("read").expect("refused");
+        assert!(reason.contains("no longer offered"), "{reason}");
     }
 
     #[test]

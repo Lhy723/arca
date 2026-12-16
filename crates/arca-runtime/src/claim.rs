@@ -205,8 +205,13 @@ impl PassClaim {
         let Some(file) = self.file.take() else {
             return Ok(());
         };
-        // Close our exclusive handle first; from this moment another process
-        // may legitimately take the claim over.
+        // Empty the file while the exclusive handle still holds it. A process
+        // that opens it in the instant between the drop below and the removal
+        // then finds an empty claim instead of a fresh one, and becomes the new
+        // owner rather than blocking every caller for the staleness window.
+        let _ = file.set_len(0);
+        // Close our exclusive handle; from this moment another process may
+        // legitimately take the claim over.
         drop(file);
         // Best effort: if another process already took the claim over, its
         // handle makes the removal fail with a sharing violation and the file
@@ -318,6 +323,20 @@ mod tests {
             .expect("second acquire")
             .expect("owned again");
         again.release().expect("release again");
+    }
+
+    #[test]
+    fn an_emptied_claim_is_taken_over_at_once() {
+        // Releasing truncates the body while the handle is still held, so a
+        // process that opens the file in the gap sees an empty claim rather
+        // than a fresh one and must become the owner instead of waiting out the
+        // staleness window.
+        let dir = TempDir::new("emptied");
+        std::fs::write(dir.file(), b"").expect("write empty claim");
+        let taken = PassClaim::acquire(&dir.file(), now_unix())
+            .expect("acquire")
+            .expect("an empty claim is free");
+        taken.release().expect("release");
     }
 
     #[test]
