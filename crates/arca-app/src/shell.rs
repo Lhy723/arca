@@ -26,7 +26,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem, SidebarToggleButton,
 };
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode, VirtualListScrollHandle, h_flex,
     v_flex, v_virtual_list,
@@ -37,6 +36,8 @@ use gpui_kit::*;
 use crate::catalog;
 use crate::material::Material;
 use crate::sources::Source;
+
+actions!(arca_shell, [OpenSettings]);
 
 /// Top-level navigation destinations of the shell.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -247,6 +248,7 @@ pub(crate) struct Shell {
 
 impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.bind_keys([KeyBinding::new("ctrl-shift-f", OpenSettings, None)]);
         let bundled = arca_storage::bundled_mappings();
         let registry = bundled.registry().clone();
         let (preferences, preference_store, preference_warning) =
@@ -3032,14 +3034,32 @@ impl Shell {
                             ),
                         ))
                         .child(
-                            Switch::new("advanced-mode")
-                                .checked(self.preferences.advanced())
-                                .on_change(cx.listener(
+                            Button::new("mode-simple")
+                                .small()
+                                .when(!self.preferences.advanced(), |button| button.primary())
+                                .when(self.preferences.advanced(), |button| button.ghost())
+                                .label(self.t("Simple"))
+                                .on_click(cx.listener(
                                     |this: &mut Shell,
-                                     checked: &bool,
+                                     _: &ClickEvent,
                                      _: &mut Window,
                                      cx: &mut Context<Shell>| {
-                                        this.set_advanced_mode(*checked, cx);
+                                        this.set_advanced_mode(false, cx);
+                                    },
+                                )),
+                        )
+                        .child(
+                            Button::new("mode-advanced")
+                                .small()
+                                .when(self.preferences.advanced(), |button| button.primary())
+                                .when(!self.preferences.advanced(), |button| button.ghost())
+                                .label(self.t("Advanced"))
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.set_advanced_mode(true, cx);
                                     },
                                 )),
                         ),
@@ -3423,6 +3443,11 @@ impl Render for Shell {
             .id("shell-root")
             .size_full()
             .text_color(theme.foreground)
+            .on_action(cx.listener(
+                |this: &mut Shell, _: &OpenSettings, _: &mut Window, cx: &mut Context<Shell>| {
+                    this.open_section(Section::Settings, cx);
+                },
+            ))
             .child(sidebar)
             .child(main)
             .when(has_detail, |row| row.child(detail))

@@ -48,6 +48,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Down" => "下移",
             "Show" => "显示",
             "Hide" => "隐藏",
+            "Simple" => "简单",
+            "Advanced" => "高级",
             "Advanced mode — show package ids, providers and exact identity" => {
                 "高级模式 — 显示包 ID、提供程序与精确身份"
             }
