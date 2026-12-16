@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "note": "Curated editorial selections. Each entry references an exact source-qualified package id that was verified with `winget show --exact`; these are not popularity measurements.",
+  "collections": [
+    {
+      "id": "everyday",
+      "title": "Everyday essentials",
+      "description": "Archive tool, media player, browser and a text editor.",
+      "packages": [
+        { "provider": "winget", "source": "winget", "id": "7zip.7zip", "name": "7-Zip" },
+        { "provider": "winget", "source": "winget", "id": "VideoLAN.VLC", "name": "VLC media player" },
+        { "provider": "winget", "source": "winget", "id": "Mozilla.Firefox", "name": "Mozilla Firefox" },
+        { "provider": "winget", "source": "winget", "id": "Notepad++.Notepad++", "name": "Notepad++" }
+      ]
+    },
+    {
+      "id": "developer",
+      "title": "Developer toolkit",
+      "description": "Version control, editors, terminal, shell and containers.",
+      "packages": [
+        { "provider": "winget", "source": "winget", "id": "Git.Git", "name": "Git" },
+        { "provider": "winget", "source": "winget", "id": "Microsoft.VisualStudioCode", "name": "Visual Studio Code" },
+        { "provider": "winget", "source": "winget", "id": "Microsoft.WindowsTerminal", "name": "Windows Terminal" },
+        { "provider": "winget", "source": "winget", "id": "Microsoft.PowerShell", "name": "PowerShell" },
+        { "provider": "winget", "source": "winget", "id": "Docker.DockerDesktop", "name": "Docker Desktop" }
+      ]
+    },
+    {
+      "id": "writing",
+      "title": "Writing and notes",
+      "description": "Local-first note taking.",
+      "packages": [
+        { "provider": "winget", "source": "winget", "id": "Obsidian.Obsidian", "name": "Obsidian" }
+      ]
+    }
+  ]
+}

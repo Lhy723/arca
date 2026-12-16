@@ -1,0 +1,181 @@
+//! Versioned, locally bundled curated collections.
+//!
+//! A collection only references exact source-qualified package ids that were
+//! verified against the upstream source. It never claims measured popularity,
+//! and names are editorial labels until the source itself is queried.
+
+use serde::Deserialize;
+
+use arca_core::{PackageId, PackageRef, ProviderKind, SourceId};
+
+/// The bundled data format version.
+pub const COLLECTIONS_VERSION: u32 = 1;
+
+/// The collection data shipped with this build.
+const BUNDLED: &str = include_str!("../data/collections.json");
+
+#[derive(Debug, thiserror::Error)]
+pub enum CollectionError {
+    #[error("bundled collections are not valid JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("bundled collections use unsupported version {found} (this build reads {supported})")]
+    Version { found: u32, supported: u32 },
+    #[error("collection '{collection}' is invalid: {reason}")]
+    Entry { collection: String, reason: String },
+}
+
+/// One verified package reference inside a collection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionPackage {
+    package: PackageRef,
+    name: String,
+}
+
+impl CollectionPackage {
+    pub fn package(&self) -> &PackageRef {
+        &self.package
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// A curated, editorial selection. Never presented as popularity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Collection {
+    id: String,
+    title: String,
+    description: String,
+    packages: Vec<CollectionPackage>,
+}
+
+impl Collection {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    pub fn packages(&self) -> &[CollectionPackage] {
+        &self.packages
+    }
+}
+
+#[derive(Deserialize)]
+struct CollectionsFile {
+    version: u32,
+    collections: Vec<CollectionFile>,
+}
+
+#[derive(Deserialize)]
+struct CollectionFile {
+    id: String,
+    title: String,
+    description: String,
+    packages: Vec<PackageFile>,
+}
+
+#[derive(Deserialize)]
+struct PackageFile {
+    provider: String,
+    source: String,
+    id: String,
+    name: String,
+}
+
+/// Parses and validates the shipped collections.
+pub fn bundled_collections() -> Result<Vec<Collection>, CollectionError> {
+    let file: CollectionsFile = serde_json::from_str(BUNDLED)?;
+    if file.version != COLLECTIONS_VERSION {
+        return Err(CollectionError::Version {
+            found: file.version,
+            supported: COLLECTIONS_VERSION,
+        });
+    }
+
+    let mut collections = Vec::with_capacity(file.collections.len());
+    for entry in file.collections {
+        let collection_id = entry.id.clone();
+        let mut packages = Vec::with_capacity(entry.packages.len());
+        for package in entry.packages {
+            let provider = match package.provider.as_str() {
+                "winget" => ProviderKind::Winget,
+                "msstore" | "store" => ProviderKind::MsStore,
+                "scoop" => ProviderKind::Scoop,
+                other => {
+                    return Err(CollectionError::Entry {
+                        collection: collection_id,
+                        reason: format!("unknown provider {other}"),
+                    });
+                }
+            };
+            let source = SourceId::new(package.source).map_err(|error| CollectionError::Entry {
+                collection: collection_id.clone(),
+                reason: error.to_string(),
+            })?;
+            let id = PackageId::new(package.id).map_err(|error| CollectionError::Entry {
+                collection: collection_id.clone(),
+                reason: error.to_string(),
+            })?;
+            if package.name.trim().is_empty() {
+                return Err(CollectionError::Entry {
+                    collection: collection_id,
+                    reason: format!("package {id} has no display name"),
+                });
+            }
+            packages.push(CollectionPackage {
+                package: PackageRef::new(provider, source, id),
+                name: package.name,
+            });
+        }
+        if packages.is_empty() {
+            return Err(CollectionError::Entry {
+                collection: collection_id,
+                reason: "a collection must reference at least one package".to_owned(),
+            });
+        }
+        collections.push(Collection {
+            id: entry.id,
+            title: entry.title,
+            description: entry.description,
+            packages,
+        });
+    }
+    Ok(collections)
+}
+
+/// The number of collections shipped with this build, for diagnostics.
+pub fn bundled_collection_count() -> Result<usize, CollectionError> {
+    Ok(bundled_collections()?.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_collections_are_valid_and_versioned() {
+        let collections = bundled_collections().expect("bundled data parses");
+        assert_eq!(collections.len(), 3);
+        assert!(
+            collections
+                .iter()
+                .any(|collection| collection.id() == "developer")
+        );
+        for collection in &collections {
+            assert!(!collection.packages().is_empty());
+            for package in collection.packages() {
+                assert_eq!(package.package().provider, ProviderKind::Winget);
+                assert_eq!(package.package().source.as_str(), "winget");
+                assert!(!package.name().is_empty());
+            }
+        }
+    }
+}

@@ -18,7 +18,7 @@ use arca_runtime::{AuditRecord, PassPaths};
 use arca_service::{JobOutcome, OperationService};
 
 use crate::clock;
-use arca_storage::{CatalogCache, CatalogStore, PreferenceStore, Preferences};
+use arca_storage::{CatalogCache, CatalogStore, Collection, PreferenceStore, Preferences};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -207,6 +207,10 @@ pub(crate) struct Shell {
     preference_store: Option<PreferenceStore>,
     /// Why the cache could not be loaded or cannot be persisted.
     cache_warning: Option<String>,
+    /// Bundled editorial collections shown on the empty Discover pane.
+    collections: Vec<Collection>,
+    /// Title of the collection currently shown, if any.
+    curated: Option<String>,
 }
 
 impl Shell {
@@ -253,6 +257,13 @@ impl Shell {
             ),
         };
 
+        let (collections, collections_warning) = match arca_storage::bundled_collections() {
+            Ok(collections) => (collections, None),
+            Err(error) => (
+                Vec::new(),
+                Some(format!("Curated collections could not be loaded: {error}")),
+            ),
+        };
         let mut shell = Self {
             section: Section::Discover,
             collapsed: false,
@@ -278,7 +289,15 @@ impl Shell {
             cache_store,
             preference_store,
             cache_warning,
+            collections,
+            curated: None,
         };
+        if let Some(warning) = collections_warning {
+            shell.cache_warning = Some(match shell.cache_warning.take() {
+                Some(existing) => format!("{existing} {warning}"),
+                None => warning,
+            });
+        }
         shell.probe_source(cx);
         shell
     }
@@ -302,6 +321,7 @@ impl Shell {
         if query.is_empty() {
             return;
         }
+        self.curated = None;
         self.generation += 1;
         let generation = self.generation;
         self.catalog = Catalog::Loading {
@@ -929,6 +949,12 @@ impl Shell {
                     failures,
                     cached_at,
                 } => {
+                    if let Some(title) = &self.curated {
+                        return format!(
+                            "{source} · curated: {title} · {} packages · editorial selection, not a popularity ranking",
+                            apps.len()
+                        );
+                    }
                     let unavailable = if failures.is_empty() {
                         String::new()
                     } else {
@@ -1156,6 +1182,106 @@ impl Shell {
                             .child(detail),
                     ),
             )
+    }
+
+    fn open_collection(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(collection) = self.collections.get(index) else {
+            return;
+        };
+        let apps: Vec<CatalogApp> = collection
+            .packages()
+            .iter()
+            .filter_map(|package| {
+                CatalogApp::new(package.name().to_owned(), vec![package.package().clone()]).ok()
+            })
+            .collect();
+        if apps.is_empty() {
+            return;
+        }
+        self.curated = Some(collection.title().to_owned());
+        self.generation += 1;
+        self.detail = Detail::Closed;
+        self.detail_generation += 1;
+        self.item_sizes = catalog::item_sizes(apps.len());
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.catalog = Catalog::Ready {
+            query: collection.title().to_owned(),
+            apps,
+            failures: Vec::new(),
+            cached_at: None,
+        };
+        cx.notify();
+    }
+
+    fn render_collections(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if self.collections.is_empty() {
+            return empty_pane(
+                theme,
+                "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed.",
+            );
+        }
+        let mut content = v_flex()
+            .gap_3()
+            .p_6()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Curated collections"),
+            )
+            .child(
+                div()
+                    .max_w(px(640.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        "Editorial selections that reference exact, verified package ids. They are not popularity rankings.",
+                    ),
+            );
+        for (index, collection) in self.collections.iter().enumerate() {
+            content = content.child(
+                v_flex()
+                    .id(format!("collection-{index}"))
+                    .gap_1()
+                    .p_4()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme.border.opacity(0.7))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.secondary.opacity(0.35)))
+                    .on_click(cx.listener(
+                        move |this: &mut Shell,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Shell>| {
+                            this.open_collection(index, cx);
+                        },
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(collection.title().to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} package(s)", collection.packages().len())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(collection.description().to_owned()),
+                    ),
+            );
+        }
+        content.into_any_element()
     }
 
     fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -2123,10 +2249,7 @@ impl Shell {
             }
             Catalog::Loading { query } => empty_pane(theme, format!("Searching \"{query}\"…")),
             Catalog::Failed { message, .. } => empty_pane(theme, message.clone()),
-            Catalog::Idle => empty_pane(
-                theme,
-                "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed.",
-            ),
+            Catalog::Idle => self.render_collections(theme, cx),
         }
     }
 }
