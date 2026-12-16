@@ -247,8 +247,9 @@ enum Library {
         instances: Vec<InstalledInstance>,
         /// When this inventory came from the offline cache.
         cached_at: Option<u64>,
+        /// Sources that could not report their inventory this time.
+        failures: Vec<catalog::SourceFailure>,
     },
-    Failed(String),
 }
 
 pub(crate) struct Shell {
@@ -1085,25 +1086,30 @@ impl Shell {
             .background_executor()
             .spawn(async { catalog::installed() });
         cx.spawn(async move |this, cx| {
-            let outcome = task.await;
+            let inventory = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
-                shell.library = match outcome {
-                    Ok(instances) => {
-                        shell.cache.record_inventory(now_unix(), &instances);
-                        shell.persist_cache(cx);
-                        Library::Ready {
-                            instances,
-                            cached_at: None,
-                        }
-                    }
-                    Err(error) => match shell.cache.cached_inventory() {
-                        Some(cached) => Library::Ready {
-                            instances: cached.instances,
-                            cached_at: Some(cached.observed_at_unix),
-                        },
-                        None => Library::Failed(error.to_string()),
-                    },
-                };
+                // Every source failing is the only case where an older
+                // observation is more useful than the current one.
+                let cached = (inventory.instances.is_empty() && !inventory.failures.is_empty())
+                    .then(|| shell.cache.cached_inventory())
+                    .flatten();
+                if let Some(cached) = cached {
+                    shell.library = Library::Ready {
+                        instances: cached.instances,
+                        cached_at: Some(cached.observed_at_unix),
+                        failures: inventory.failures,
+                    };
+                } else {
+                    shell
+                        .cache
+                        .record_inventory(now_unix(), &inventory.instances);
+                    shell.persist_cache(cx);
+                    shell.library = Library::Ready {
+                        instances: inventory.instances,
+                        cached_at: None,
+                        failures: inventory.failures,
+                    };
+                }
                 cx.notify();
             });
         })
@@ -2080,6 +2086,7 @@ impl Shell {
                 Library::Ready {
                     instances,
                     cached_at,
+                    failures,
                 } => {
                     let cached = cached_at.map_or_else(String::new, |observed| {
                         i18n::fill(
@@ -2087,6 +2094,14 @@ impl Shell {
                             &[("age", &cache_age(self.language, now_unix(), observed))],
                         )
                     });
+                    let unavailable = if failures.is_empty() {
+                        String::new()
+                    } else {
+                        i18n::fill(
+                            t(" · {count} source(s) failed"),
+                            &[("count", &failures.len().to_string())],
+                        )
+                    };
                     let visible = instances
                         .iter()
                         .filter(|instance| self.library_visible(instance))
@@ -2097,12 +2112,13 @@ impl Shell {
                         format!("{visible}/{}", instances.len())
                     };
                     i18n::fill(
-                        t("{count} WinGet-attributed installations{cached}"),
-                        &[("count", &count), ("cached", &cached)],
+                        t("{count} installed package(s){unavailable}{cached}"),
+                        &[
+                            ("count", &count),
+                            ("unavailable", &unavailable),
+                            ("cached", &cached),
+                        ],
                     )
-                }
-                Library::Failed(message) => {
-                    i18n::fill(t("Inventory failed: {message}"), &[("message", message)])
                 }
             },
             Section::Updates => match &self.updates {
@@ -2499,21 +2515,25 @@ impl Shell {
     }
 
     fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let instances = match &self.library {
+        let (instances, failures) = match &self.library {
             Library::Idle | Library::Loading => {
-                return empty_pane(theme, self.t("Reading installed software from WinGet…"));
+                return empty_pane(theme, self.t("Reading installed software…"));
             }
-            Library::Failed(message) => {
-                return empty_pane(
-                    theme,
-                    i18n::fill(
-                        self.t("Could not read installed software: {message}"),
-                        &[("message", message)],
-                    ),
-                );
-            }
-            Library::Ready { instances, .. } => instances,
+            Library::Ready {
+                instances,
+                failures,
+                ..
+            } => (instances, failures),
         };
+        if instances.is_empty() && !failures.is_empty() {
+            return empty_pane(
+                theme,
+                i18n::fill(
+                    self.t("Could not read installed software: {message}"),
+                    &[("message", &failures[0].message)],
+                ),
+            );
+        }
         if instances.is_empty() {
             return empty_pane(
                 theme,

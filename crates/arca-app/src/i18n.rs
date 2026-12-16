@@ -369,6 +369,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Scheduled" => "计划",
             "Confirm" => "确认",
             "uninstall is not offered for this source" => "此来源不提供卸载",
+            "{count} installed package(s){unavailable}{cached}" => {
+                "已安装 {count} 个软件包{unavailable}{cached}"
+            }
             "Check the task" => "检查任务",
             "Arca has not read the scheduled task yet." => "Arca 尚未读取计划任务。",
             "Reading Arca's scheduled task…" => "正在读取 Arca 的计划任务…",

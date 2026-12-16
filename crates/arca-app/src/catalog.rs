@@ -59,9 +59,58 @@ pub(crate) fn details(package: PackageRef) -> DetailsOutcome {
     DetailsOutcome { result }
 }
 
-/// Reads the WinGet-attributed installed inventory for the library view.
-pub(crate) fn installed() -> ProviderResult<Vec<InstalledInstance>> {
-    Source::for_kind(ProviderKind::Winget)?.installed()
+/// Installed software observed across every source that can report it.
+pub(crate) struct Inventory {
+    pub(crate) instances: Vec<InstalledInstance>,
+    /// Sources that could not answer; a missing manager is not one of them.
+    pub(crate) failures: Vec<SourceFailure>,
+}
+
+/// Reads every source that declares an installed-software listing.
+pub(crate) fn installed() -> Inventory {
+    let mut answers = Vec::new();
+    for kind in [
+        ProviderKind::Winget,
+        ProviderKind::MsStore,
+        ProviderKind::Scoop,
+    ] {
+        if !arca_providers::declared_capabilities(kind).list_installed {
+            continue;
+        }
+        let result = Source::for_kind(kind).and_then(|source| source.installed());
+        answers.push((kind, result));
+    }
+    combine(answers)
+}
+
+/// The aggregation seam: no I/O, so the merge rules are testable.
+fn combine(answers: Vec<(ProviderKind, ProviderResult<Vec<InstalledInstance>>)>) -> Inventory {
+    let mut instances = Vec::new();
+    let mut failures = Vec::new();
+    for (kind, result) in answers {
+        match result {
+            Ok(mut rows) => instances.append(&mut rows),
+            // A manager that is simply not installed is a normal state the
+            // status line already reports; it is not an inventory failure.
+            Err(ProviderError::Unavailable { .. }) => {}
+            Err(error) => failures.push(SourceFailure {
+                label: label_of(kind),
+                message: error.to_string(),
+            }),
+        }
+    }
+    Inventory {
+        instances,
+        failures,
+    }
+}
+
+fn label_of(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Winget => "WinGet",
+        ProviderKind::MsStore => "Microsoft Store",
+        ProviderKind::Scoop => "Scoop",
+    }
 }
 
 pub(crate) fn item_sizes(count: usize) -> Rc<Vec<Size<Pixels>>> {
@@ -311,6 +360,59 @@ mod tests {
         push_unique(&mut apps, vec![winget]);
         push_unique(&mut apps, vec![scoop]);
         assert_eq!(apps.len(), 2, "names alone must never merge offerings");
+    }
+
+    fn row(kind: ProviderKind, id: &str) -> InstalledInstance {
+        InstalledInstance {
+            package: PackageRef::new(
+                kind,
+                SourceId::new(match kind {
+                    ProviderKind::Winget => "winget",
+                    ProviderKind::MsStore => "msstore",
+                    ProviderKind::Scoop => "main",
+                })
+                .unwrap(),
+                PackageId::new(id).unwrap(),
+            ),
+            installed_version: "1.0".to_owned(),
+            scope: arca_core::InstallScope::User,
+            ownership: arca_core::Ownership::Observed { provider: kind },
+        }
+    }
+
+    #[test]
+    fn inventory_merges_sources_and_reports_only_real_failures() {
+        let merged = combine(vec![
+            (
+                ProviderKind::Winget,
+                Ok(vec![row(ProviderKind::Winget, "Git.Git")]),
+            ),
+            (
+                ProviderKind::Scoop,
+                Ok(vec![row(ProviderKind::Scoop, "brotli")]),
+            ),
+            (
+                ProviderKind::MsStore,
+                Err(ProviderError::Unavailable {
+                    reason: "not installed".to_owned(),
+                }),
+            ),
+        ]);
+        assert_eq!(merged.instances.len(), 2);
+        assert_eq!(merged.instances[1].package.id.as_str(), "brotli");
+        assert!(
+            merged.failures.is_empty(),
+            "a missing manager is a normal state, not an inventory failure"
+        );
+
+        let partial = combine(vec![(
+            ProviderKind::MsStore,
+            Err(ProviderError::InvalidOutput {
+                reason: "msstore list failed".to_owned(),
+            }),
+        )]);
+        assert_eq!(partial.failures.len(), 1);
+        assert_eq!(partial.failures[0].label, "Microsoft Store");
     }
 
     #[test]
