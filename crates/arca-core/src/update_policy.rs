@@ -437,6 +437,24 @@ mod tests {
     }
 
     #[test]
+    fn a_package_ref_names_the_same_target_as_an_observation() {
+        let observed = instance("1.0");
+        assert_eq!(
+            UpdateTarget::of(&observed),
+            UpdateTarget::of_ref(&observed.package)
+        );
+        let elsewhere = PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget-font").unwrap(),
+            observed.package.id.clone(),
+        );
+        assert_ne!(
+            UpdateTarget::of(&observed),
+            UpdateTarget::of_ref(&elsewhere)
+        );
+    }
+
+    #[test]
     fn skip_messages_are_stable() {
         assert_eq!(
             SkipReason::OutsideWindow.message(),
