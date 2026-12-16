@@ -2741,7 +2741,9 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_3()
+                    .rounded(px(6.))
                     .cursor_pointer()
+                    .hover(|style| style.bg(theme.secondary.opacity(0.35)))
                     .role(Role::ListItem)
                     .aria_label(format!(
                         "{} {} · {scope} · {ownership}",
@@ -2914,7 +2916,9 @@ impl Shell {
                         v_flex()
                             .id(format!("update-row-{}", package.id.as_str()))
                             .gap_1()
+                            .rounded(px(6.))
                             .cursor_pointer()
+                            .hover(|style| style.bg(theme.secondary.opacity(0.35)))
                             .role(Role::ListItem)
                             .aria_label(format!(
                                 "{} {} → {}",
