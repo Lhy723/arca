@@ -2802,10 +2802,12 @@ impl Shell {
                                   _: &ClickEvent,
                                   _: &mut Window,
                                   cx: &mut Context<Shell>| {
+                                // Removing needs no version: the source removes
+                                // what is installed, and Scoop has no pin at all.
                                 this.start_operation(
                                     OperationKind::Uninstall,
                                     &package,
-                                    version.clone(),
+                                    None,
                                     scope,
                                     version.clone(),
                                     cx,
@@ -3556,7 +3558,7 @@ impl Shell {
                                                         this.start_operation(
                                                             OperationKind::Uninstall,
                                                             &package,
-                                                            version.clone(),
+                                                            None,
                                                             scope,
                                                             offered.clone(),
                                                             cx,
@@ -3670,10 +3672,23 @@ impl Shell {
                                 ("source", request.target.source.as_str()),
                                 (
                                     "offer",
-                                    &offered_version
-                                        .as_deref()
-                                        .map(|version| i18n::fill(self.t("offers {version}"), &[("version", version)]))
-                                        .unwrap_or_else(|| self.t("version not reported").to_owned()),
+                                    // Removing takes no version: the source
+                                    // removes what it observed, so the card
+                                    // names that instead of an offer.
+                                    &match (request.kind, offered_version.as_deref()) {
+                                        (OperationKind::Uninstall, Some(version)) => i18n::fill(
+                                            self.t("installed {version}"),
+                                            &[("version", version)],
+                                        ),
+                                        (OperationKind::Uninstall, None) => {
+                                            self.t("installed version not reported").to_owned()
+                                        }
+                                        (_, Some(version)) => i18n::fill(
+                                            self.t("offers {version}"),
+                                            &[("version", version)],
+                                        ),
+                                        (_, None) => self.t("version not reported").to_owned(),
+                                    },
                                 ),
                             ],
                         )),
@@ -3682,14 +3697,10 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(match arca_providers::winget::exact_arguments(
-                            request.kind,
-                            &request.target,
-                            request.version.as_deref(),
-                        ) {
-                            Ok(args) => format!("$ winget {}", args.join(" ")),
+                        .child(match arca_providers::preview_command(request) {
+                            Ok(command) => format!("$ {command}"),
                             Err(_) => self
-                                .t("The exact winget command could not be built for this request.")
+                                .t("The exact command could not be built for this request.")
                                 .to_owned(),
                         }),
                 )
@@ -3701,7 +3712,7 @@ impl Shell {
                             OperationKind::Uninstall => self
                                 .t("Arca will remove this exact package from the device. The manager's own checks still apply."),
                             _ => self
-                                .t("Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply."),
+                                .t("Arca runs this command itself. This changes software on this device; the source's own checks still apply."),
                         }),
                 )
                 .child(
@@ -5187,8 +5198,8 @@ mod tests {
     #[test]
     fn a_row_only_offers_uninstall_when_the_source_can() {
         assert!(uninstall_available(ProviderKind::Winget));
+        assert!(uninstall_available(ProviderKind::Scoop));
         assert!(!uninstall_available(ProviderKind::MsStore));
-        assert!(!uninstall_available(ProviderKind::Scoop));
     }
 
     #[test]

@@ -6,17 +6,17 @@
 //! bridge receives every dynamic value through environment variables, forces
 //! UTF-8 console output, and invokes the Scoop script directly.
 //!
-//! Only read operations are implemented. Installing through Scoop requires a
-//! verified manifest identity and remains unverified on the host, so the
-//! capability report excludes mutations.
+//! Install and uninstall are implemented and were exercised on the host; a
+//! version pin is refused because Scoop's command line has none, and update
+//! checking stays excluded because `scoop status` output has not been verified.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use arca_core::{
-    AvailableUpdate, CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership,
-    PackageId, PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth,
-    ProviderKind, ProviderResult, SourceId,
+    AvailableUpdate, CatalogApp, CatalogDetails, InstallScope, InstalledInstance, OperationKind,
+    Ownership, PackageId, PackageProvider, PackageRef, ProviderCapabilities, ProviderError,
+    ProviderHealth, ProviderKind, ProviderResult, SourceId,
 };
 
 use crate::declared_capabilities;
@@ -145,24 +145,12 @@ impl<R: CommandRunner> ScoopProvider<R> {
     /// consent violation.
     fn mutate(
         &self,
-        command: &str,
+        kind: OperationKind,
         package: &PackageRef,
         version: Option<&str>,
     ) -> ProviderResult<()> {
-        if version.is_some() {
-            return Err(ProviderError::Unsupported {
-                operation: "version-pinned Scoop operations",
-            });
-        }
-        // `scoop install <id>` resolves the id by bucket order, so consent for
-        // `main/tool` could install `extras/tool`. Qualify the manifest with
-        // the source the user approved.
-        let argument = if command == "install" {
-            qualified(package)?
-        } else {
-            package.id.as_str().to_owned()
-        };
-        self.run_text(command, Some(&argument), MUTATE_TIMEOUT)?;
+        let arguments = exact_arguments(kind, package, version)?;
+        self.run_text(&arguments[0], Some(&arguments[1]), MUTATE_TIMEOUT)?;
         Ok(())
     }
 }
@@ -316,15 +304,15 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
     }
 
     fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
-        self.mutate("install", package, version)
+        self.mutate(OperationKind::Install, package, version)
     }
 
     fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
-        self.mutate("update", package, version)
+        self.mutate(OperationKind::Update, package, version)
     }
 
     fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
-        self.mutate("uninstall", package, None)
+        self.mutate(OperationKind::Uninstall, package, None)
     }
 }
 
@@ -353,6 +341,30 @@ fn installed_rows(text: &str) -> Option<Vec<Vec<&str>>> {
 }
 
 /// `<bucket>/<id>`, refusing bucket names Scoop would misparse.
+/// The arguments Arca passes to the Scoop script for one request.
+///
+/// `scoop install <id>` resolves the id by bucket order, so consent for
+/// `main/tool` could install `extras/tool`: the manifest is qualified with the
+/// source the user approved. Scoop's command line has no version pin, so a
+/// pinned request is refused rather than silently installed at another version.
+pub fn exact_arguments(
+    kind: OperationKind,
+    package: &PackageRef,
+    version: Option<&str>,
+) -> ProviderResult<Vec<String>> {
+    if version.is_some() {
+        return Err(ProviderError::Unsupported {
+            operation: "version-pinned Scoop operations",
+        });
+    }
+    let (subcommand, argument) = match kind {
+        OperationKind::Install => ("install", qualified(package)?),
+        OperationKind::Update => ("update", package.id.as_str().to_owned()),
+        OperationKind::Uninstall => ("uninstall", package.id.as_str().to_owned()),
+    };
+    Ok(vec![subcommand.to_owned(), argument])
+}
+
 fn qualified(package: &PackageRef) -> ProviderResult<String> {
     let bucket = package.source.as_str();
     if bucket.is_empty()
@@ -599,11 +611,11 @@ mod tests {
     }
 
     #[test]
-    fn scoop_advertises_only_the_verified_mutation() {
+    fn scoop_advertises_the_mutations_verified_on_the_host() {
         let capabilities = provider(FakeRunner::ok("")).capabilities();
         assert!(capabilities.install);
         assert!(!capabilities.update);
-        assert!(!capabilities.uninstall);
+        assert!(capabilities.uninstall);
         assert!(!capabilities.check_updates);
     }
 

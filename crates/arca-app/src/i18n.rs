@@ -178,9 +178,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Runs winget install for {} in {}. You will see the exact command and its agreement flags first." => {
                 "将在此来源中运行 winget install {}。你会先看到确切命令及其协议参数。"
             }
-            "Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply." => {
-                "Arca 将运行 winget，并附加 --accept-package-agreements --accept-source-agreements。这会在本设备上更改软件；来源自身的校验仍然有效。"
-            }
+
             "WinGet does not report reliable progress here; the result is reconciled against installed state when it finishes." => {
                 "WinGet 在此无法报告可靠进度；完成后会依据已安装状态进行核对。"
             }
@@ -434,13 +432,18 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "已计划 {planned} 个更新，已执行 {executed} 个（演练）。"
             }
             "Update check incomplete: {message}" => "更新检查不完整：{message}",
-            "The exact winget command could not be built for this request." => {
-                "无法为此请求构建确切的 winget 命令。"
+            "The exact command could not be built for this request." => {
+                "无法为该请求构造确切的命令。"
+            }
+            "Arca runs this command itself. This changes software on this device; the source's own checks still apply." => {
+                "该命令由 Arca 直接执行。这会更改本机软件；软件源自身的检查仍然适用。"
             }
             "no user profile (changes last one session)" => "无用户配置（更改仅本次会话有效）",
             "{minutes} min ago" => "{minutes} 分钟前",
             "{hours} h ago" => "{hours} 小时前",
             "{days} d ago" => "{days} 天前",
+            "installed {version}" => "已安装 {version}",
+            "installed version not reported" => "未报告已安装版本",
             "No packages matched \"{query}\"." => "没有匹配“{query}”的软件包。",
             "dry run: the provider was not asked to update" => "演练：未要求提供程序执行更新",
             "Diagnostics" => "诊断",
