@@ -10,10 +10,11 @@ use std::rc::Rc;
 
 use crate::i18n;
 use arca_core::{
-    Appearance, AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, Consent, Decision,
-    IdentityRegistry, InstallScope, InstalledInstance, Language, MaintenanceWindow, OperationKind,
-    OperationRequest, Ownership, PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind,
-    Selection, SourceKey, UpdateInteractions, UpdateTarget, select,
+    Appearance, AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, ClosedWindowMode,
+    Consent, Decision, IdentityRegistry, InstallScope, InstalledInstance, Language,
+    MaintenanceWindow, OperationKind, OperationRequest, Ownership, PackageRef,
+    ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey, UpdateInteractions,
+    UpdateTarget, select,
 };
 use arca_runtime::{AuditRecord, PassPaths};
 use arca_service::{JobOutcome, OperationService};
@@ -36,6 +37,7 @@ use gpui_kit::*;
 use crate::catalog;
 use crate::material::Material;
 use crate::sources::Source;
+use crate::tray::{self, Tray, TrayCommand};
 
 actions!(arca_shell, [OpenSettings]);
 
@@ -244,6 +246,10 @@ pub(crate) struct Shell {
     appearance: Appearance,
     /// Keeps the Windows app-theme observer alive while the shell exists.
     _appearance_observer: Option<Subscription>,
+    /// What happens after the last window closes.
+    closed_window: ClosedWindowMode,
+    /// Notification-area icon, present only while tray mode is selected.
+    tray: Option<Tray>,
 }
 
 impl Shell {
@@ -307,6 +313,7 @@ impl Shell {
             },
         );
 
+        let closed_window = preferences.closed_window();
         let mut shell = Self {
             section: Section::Discover,
             collapsed: false,
@@ -344,6 +351,8 @@ impl Shell {
             language,
             appearance,
             _appearance_observer: None,
+            closed_window,
+            tray: None,
         };
         Theme::change(
             if dark {
@@ -362,6 +371,20 @@ impl Shell {
                 }
             });
         }));
+        if shell.closed_window == ClosedWindowMode::Tray {
+            shell.apply_closed_window(ClosedWindowMode::Tray, cx);
+        }
+        window.on_window_should_close(cx, |window, _cx| {
+            eprintln!("should_close: active={}", tray::active());
+            if tray::active() {
+                if !tray::hide_main_window() {
+                    window.minimize_window();
+                }
+                false
+            } else {
+                true
+            }
+        });
         shell.search.update(cx, |state, cx| state.focus(window, cx));
         if let Some(warning) = collections_warning {
             shell.cache_warning = Some(match shell.cache_warning.take() {
@@ -936,6 +959,62 @@ impl Shell {
         self.preferences.set_appearance(appearance);
         self.persist_preferences(cx);
         self.apply_appearance(window, cx);
+    }
+
+    /// Applies the closed-window mode, creating or removing the tray icon.
+    fn apply_closed_window(&mut self, mode: ClosedWindowMode, cx: &mut Context<Self>) {
+        self.closed_window = mode;
+        if mode != ClosedWindowMode::Tray {
+            self.tray = None;
+            return;
+        }
+        if self.tray.is_some() {
+            return;
+        }
+        let mut receiver = None;
+        eprintln!("tray: starting for mode {mode:?}");
+        match Tray::start(&mut receiver) {
+            Ok(tray) => {
+                eprintln!("tray: started");
+                self.tray = Some(tray);
+                self.settings_note =
+                    Some("Closing the window keeps Arca in the notification area.".to_owned());
+                if let Some(receiver) = receiver {
+                    cx.spawn(async move |_this, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(250))
+                                .await;
+                            while let Ok(command) = receiver.try_recv() {
+                                match command {
+                                    TrayCommand::Open => tray::show_main_window(),
+                                    TrayCommand::Quit => {
+                                        cx.update(|cx| cx.quit());
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .detach();
+                }
+            }
+            Err(error) => {
+                self.settings_note = Some(format!(
+                    "The notification-area icon could not start: {error}"
+                ));
+            }
+        }
+    }
+
+    fn set_closed_window(&mut self, mode: ClosedWindowMode, cx: &mut Context<Self>) {
+        if self.closed_window == mode {
+            return;
+        }
+        self.preferences.set_closed_window(mode);
+        self.persist_preferences(cx);
+        self.apply_closed_window(mode, cx);
+        cx.notify();
     }
 
     fn appearance_button(
@@ -3063,6 +3142,69 @@ impl Shell {
                                     },
                                 )),
                         ),
+                );
+                panel = panel.child(
+                    div()
+                        .pt_4()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("When the window closes")),
+                );
+                panel = panel.child(
+                    h_flex()
+                        .max_w(px(640.))
+                        .gap_3()
+                        .items_center()
+                        .child(div().text_sm().child(
+                            self.t("Tray mode keeps Arca available after the window is closed."),
+                        ))
+                        .child(
+                            Button::new("window-foreground")
+                                .small()
+                                .when(
+                                    self.closed_window == ClosedWindowMode::Foreground,
+                                    |button| button.primary(),
+                                )
+                                .when(
+                                    self.closed_window != ClosedWindowMode::Foreground,
+                                    |button| button.ghost(),
+                                )
+                                .label(self.t("Foreground"))
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.set_closed_window(ClosedWindowMode::Foreground, cx);
+                                    },
+                                )),
+                        )
+                        .child(
+                            Button::new("window-tray")
+                                .small()
+                                .when(self.closed_window == ClosedWindowMode::Tray, |button| {
+                                    button.primary()
+                                })
+                                .when(self.closed_window != ClosedWindowMode::Tray, |button| {
+                                    button.ghost()
+                                })
+                                .label(self.t("Tray"))
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.set_closed_window(ClosedWindowMode::Tray, cx);
+                                    },
+                                )),
+                        ),
+                );
+                panel = panel.child(
+                    div().pt_1().text_xs().text_color(theme.muted_foreground).child(
+                        self.t(
+                            "Scheduled-task mode needs an explicit registration step and is not enabled in this build.",
+                        ),
+                    ),
                 );
                 panel = panel.child(
                     h_flex()

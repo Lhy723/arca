@@ -8,6 +8,7 @@ mod i18n;
 mod material;
 mod shell;
 mod sources;
+mod tray;
 
 use gpui_kit::*;
 

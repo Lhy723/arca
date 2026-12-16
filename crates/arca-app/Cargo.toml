@@ -15,5 +15,14 @@ arca-service = { path = "../arca-service" }
 arca-runtime = { path = "../arca-runtime" }
 arca-storage = { path = "../arca-storage" }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [lints]
 workspace = true

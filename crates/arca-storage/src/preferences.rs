@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use arca_core::Appearance;
 use arca_core::{
-    IdentityRegistry, Language, MaintenanceWindow, PackageId, ProviderKind, SourceId, SourceKey,
-    UpdatePolicy, UpdateTarget,
+    ClosedWindowMode, IdentityRegistry, Language, MaintenanceWindow, PackageId, ProviderKind,
+    SourceId, SourceKey, UpdatePolicy, UpdateTarget,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -16,7 +16,7 @@ use thiserror::Error;
 use crate::atomic::write_atomic;
 
 /// Current on-disk preferences schema version.
-pub const PREFERENCES_VERSION: u32 = 5;
+pub const PREFERENCES_VERSION: u32 = 6;
 /// Version of the bundled community mapping registry shipped with this build.
 ///
 /// The registry is intentionally empty: no community-maintained mapping data has
@@ -67,6 +67,7 @@ pub struct Preferences {
     advanced: bool,
     language: Language,
     appearance: Appearance,
+    closed_window: ClosedWindowMode,
 }
 
 impl Default for Preferences {
@@ -91,6 +92,7 @@ impl Default for Preferences {
             advanced: false,
             language: Language::default(),
             appearance: Appearance::default(),
+            closed_window: ClosedWindowMode::default(),
         }
     }
 }
@@ -136,6 +138,15 @@ impl Preferences {
     /// How the interface picks light or dark colors.
     pub fn appearance(&self) -> Appearance {
         self.appearance
+    }
+
+    /// What happens to Arca when its last window closes.
+    pub fn closed_window(&self) -> ClosedWindowMode {
+        self.closed_window
+    }
+
+    pub fn set_closed_window(&mut self, mode: ClosedWindowMode) {
+        self.closed_window = mode;
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance) {
@@ -196,6 +207,8 @@ struct PreferencesFile {
     #[serde(default)]
     language: Option<String>,
     appearance: Option<String>,
+    #[serde(default)]
+    closed_window: Option<String>,
 }
 
 /// Automatic-update policy as stored on disk.
@@ -382,6 +395,13 @@ impl PreferenceStore {
             })?;
             preferences.set_appearance(appearance);
         }
+        if let Some(code) = file.closed_window {
+            let mode = ClosedWindowMode::from_code(&code).ok_or_else(|| StorageError::Corrupt {
+                path: self.path.clone(),
+                reason: format!("unknown closed-window mode {code}"),
+            })?;
+            preferences.set_closed_window(mode);
+        }
         Ok(preferences)
     }
 
@@ -402,6 +422,7 @@ impl PreferenceStore {
             advanced: preferences.advanced(),
             language: Some(preferences.language().code().to_owned()),
             appearance: Some(preferences.appearance().code().to_owned()),
+            closed_window: Some(preferences.closed_window().code().to_owned()),
             update_policy: Some(PolicyFile {
                 automatic_install: preferences.update_policy().automatic_install(),
                 window_start_minute: preferences.update_policy().window().start_minute(),
@@ -590,6 +611,29 @@ mod tests {
         fs::write(
             dir.file(),
             br#"{"version":5,"source_priority":[{"provider":"winget","source":"winget"}],"appearance":"sepia"}"#,
+        )
+        .expect("write");
+        assert!(matches!(
+            store(&dir).load(),
+            Err(StorageError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn closed_window_mode_round_trips_and_rejects_unknown_codes() {
+        let dir = TempDir::new("closed-window");
+        let mut preferences = Preferences::default();
+        assert_eq!(preferences.closed_window(), ClosedWindowMode::Foreground);
+        preferences.set_closed_window(ClosedWindowMode::Tray);
+        store(&dir).save(&preferences).expect("save");
+        assert_eq!(
+            store(&dir).load().expect("load").closed_window(),
+            ClosedWindowMode::Tray
+        );
+
+        fs::write(
+            dir.file(),
+            br#"{"version":6,"source_priority":[{"provider":"winget","source":"winget"}],"closed_window":"daemon"}"#,
         )
         .expect("write");
         assert!(matches!(

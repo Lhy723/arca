@@ -294,6 +294,7 @@ dependencies = [
  "arca-service",
  "arca-storage",
  "gpui-kit",
+ "windows 0.61.3",
 ]
 
 [[package]]

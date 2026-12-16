@@ -11,6 +11,7 @@ mod package;
 mod provider;
 mod source_policy;
 mod update_policy;
+mod window_mode;
 
 pub mod fake;
 
@@ -29,3 +30,4 @@ pub use source_policy::{ChoiceReason, Selection, SourceKey, select};
 pub use update_policy::{
     Decision, MaintenanceWindow, SkipReason, UpdateInteractions, UpdatePolicy, UpdateTarget,
 };
+pub use window_mode::ClosedWindowMode;

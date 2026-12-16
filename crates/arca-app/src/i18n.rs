@@ -54,6 +54,21 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "高级模式 — 显示包 ID、提供程序与精确身份"
             }
             "Earlier" => "更早",
+            "When the window closes" => "窗口关闭时",
+            "Tray mode keeps Arca available after the window is closed." => {
+                "托盘模式会在窗口关闭后继续在通知区域运行 Arca。"
+            }
+            "Foreground" => "前台",
+            "Tray" => "托盘",
+            "Scheduled-task mode needs an explicit registration step and is not enabled in this build." => {
+                "计划任务模式需要显式注册步骤，此版本尚未启用。"
+            }
+            "Closing the window keeps Arca in the notification area." => {
+                "关闭窗口后 Arca 会留在通知区域。"
+            }
+            "The notification-area icon could not start: {message}" => {
+                "通知区域图标无法启动：{message}"
+            }
             "Later" => "更晚",
             "Automatic installation: Off" => "自动安装：关闭",
             "Automatic installation: On" => "自动安装：开启",
