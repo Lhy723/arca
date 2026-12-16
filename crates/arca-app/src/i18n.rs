@@ -85,6 +85,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Version" => "版本",
             "Publisher" => "发布者",
             "Installer SHA256" => "安装包 SHA256",
+            "Open in Microsoft Store" => "在 Microsoft Store 中打开",
             "Open homepage" => "打开主页",
             "License" => "许可证",
             "Homepage" => "主页",

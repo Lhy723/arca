@@ -235,6 +235,9 @@ pub struct CatalogDetails {
     pub homepage: Option<String>,
     pub license: Option<String>,
     pub installer_sha256: Option<String>,
+    /// Microsoft Store product id when the source reports one; used only to
+    /// open the official Store page, never as an install route.
+    pub store_product_id: Option<String>,
 }
 
 /// An observed installation. Unknown ownership is a valid state.

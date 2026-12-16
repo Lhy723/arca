@@ -603,6 +603,14 @@ fn parse_details(text: &str, package: &PackageRef) -> ProviderResult<CatalogDeta
     let version = field(&fields, "Version")
         .map(str::to_owned)
         .filter(|version| version != "Unknown");
+    // Nested installer lines are continuations of `Installer:`, so read the
+    // Store product id from its own line instead of the top-level fields.
+    let store_product_id = text.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("Store Product Id:")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    });
     let installer_sha256 = text.lines().find_map(|line| {
         line.trim()
             .strip_prefix("Installer SHA256:")
@@ -619,6 +627,7 @@ fn parse_details(text: &str, package: &PackageRef) -> ProviderResult<CatalogDeta
         homepage: field(&fields, "Homepage").map(str::to_owned),
         license: field(&fields, "License").map(str::to_owned),
         installer_sha256,
+        store_product_id,
     })
 }
 
@@ -801,6 +810,7 @@ mod tests {
         assert_eq!(details.version, None);
         assert_eq!(details.publisher.as_deref(), Some("WhatsApp Inc."));
         assert_eq!(details.installer_sha256, None);
+        assert_eq!(details.store_product_id.as_deref(), Some("9NKSQGP7F2NH"));
     }
 
     #[test]

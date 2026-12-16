@@ -2376,6 +2376,27 @@ impl Shell {
                     }
                     content = content.child(row);
                 }
+                if details.package.provider == ProviderKind::MsStore
+                    && let Some(product_id) = details.store_product_id.as_deref()
+                    && let Some(url) = store_page_url(product_id)
+                {
+                    content = content.child(
+                                h_flex().gap_2().items_center().child(
+                                    Button::new("open-store-page")
+                                        .ghost()
+                                        .small()
+                                        .label(self.t("Open in Microsoft Store"))
+                                        .on_click(cx.listener(
+                                            move |_: &mut Shell,
+                                                  _: &ClickEvent,
+                                                  _: &mut Window,
+                                                  cx: &mut Context<Shell>| {
+                                                cx.open_url(&url);
+                                            },
+                                        )),
+                                ),
+                            );
+                }
                 if let Some(description) = &details.description {
                     content =
                         content.child(meta_line(theme, self.t("Description"), description.clone()));
@@ -3310,6 +3331,15 @@ fn provider_label(language: Language, provider: ProviderKind) -> &'static str {
 }
 
 /// A labelled detail field: muted caption above its value.
+/// Builds the official Store product page URL, accepting only product ids made
+/// of ASCII letters and digits so nothing else can be spliced into the scheme.
+fn store_page_url(product_id: &str) -> Option<String> {
+    let valid = !product_id.is_empty()
+        && product_id.len() <= 32
+        && product_id.chars().all(|c| c.is_ascii_alphanumeric());
+    valid.then(|| format!("ms-windows-store://pdp/?ProductId={product_id}"))
+}
+
 fn meta_line(theme: &Theme, label: &'static str, value: String) -> AnyElement {
     v_flex()
         .gap_1()
@@ -3398,7 +3428,7 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{advance_selection, is_openable_url, shifted_window};
+    use super::{advance_selection, is_openable_url, shifted_window, store_page_url};
 
     #[test]
     fn selection_starts_and_clamps_within_the_list() {
@@ -3416,6 +3446,17 @@ mod tests {
         assert_eq!(shifted_window(180, 300, -1), Some((120, 240)));
         assert_eq!(shifted_window(60, 180, -2), Some((1380, 60)));
         assert_eq!(shifted_window(180, 180, 1), Some((240, 360)));
+    }
+
+    #[test]
+    fn store_pages_only_accept_alphanumeric_product_ids() {
+        assert_eq!(
+            store_page_url("9NKSQGP7F2NH").as_deref(),
+            Some("ms-windows-store://pdp/?ProductId=9NKSQGP7F2NH")
+        );
+        assert_eq!(store_page_url("9NKS QGP7"), None);
+        assert_eq!(store_page_url("x&y"), None);
+        assert_eq!(store_page_url(""), None);
     }
 
     #[test]

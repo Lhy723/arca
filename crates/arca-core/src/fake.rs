@@ -242,6 +242,7 @@ mod tests {
             homepage: None,
             license: None,
             installer_sha256: None,
+            store_product_id: None,
         }
     }
 
