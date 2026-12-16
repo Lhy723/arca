@@ -43,6 +43,13 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Only one maintenance pass mutates at a time | **test** `claim.rs::concurrent_contenders_produce_exactly_one_owner`, `a_stale_claim_is_taken_over_once`, `worker.rs::a_second_pass_while_claimed_reports_already_running` |
 | Cancellation during installer execution | **blocked**: WinGet cannot cancel an installer once it starts; the UI states this instead of faking progress |
 
+## Performance
+
+| Claim | Evidence |
+| --- | --- |
+| A cached search answers without a user-visible wait | **test** `xtask bench-cache`: 5.3 ms cached lookup for 4 872 apps; see [`performance.md`](performance.md) |
+| Startup does not wait on any source | **host** release build: 511 ms from launch to a visible window, 79.2 MiB working set afterwards |
+
 ## Persistence
 
 | Claim | Evidence |
