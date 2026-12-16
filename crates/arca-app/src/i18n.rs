@@ -371,6 +371,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Check the task" => "检查任务",
             "Arca has not read the scheduled task yet." => "Arca 尚未读取计划任务。",
             "Reading Arca's scheduled task…" => "正在读取 Arca 的计划任务…",
+            "Scheduled mode is selected, but no task is registered yet; nothing runs while Arca is closed." => {
+                "已选择计划模式，但尚未注册任务；Arca 关闭时不会运行任何内容。"
+            }
             "No Arca task is registered in Task Scheduler." => "任务计划程序中未注册 Arca 任务。",
             "Registered: {command} runs the worker at {time}." => {
                 "已注册：{command} 将在 {time} 运行工作进程。"

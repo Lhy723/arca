@@ -1236,6 +1236,18 @@ impl Shell {
                     arca_runtime::TaskQuery::Missing => SchedulerState::Missing,
                     arca_runtime::TaskQuery::Unknown(message) => SchedulerState::Failed(message),
                 };
+                // Selecting Scheduled without a task would silently do nothing
+                // while the window is closed, so say so once.
+                if shell.scheduler_note.is_none()
+                    && shell.closed_window == ClosedWindowMode::Scheduler
+                    && matches!(shell.scheduler, SchedulerState::Missing)
+                {
+                    shell.scheduler_note = Some(
+                        shell
+                            .t("Scheduled mode is selected, but no task is registered yet; nothing runs while Arca is closed.")
+                            .to_owned(),
+                    );
+                }
                 cx.notify();
             });
         })
