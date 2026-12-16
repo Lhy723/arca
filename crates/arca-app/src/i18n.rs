@@ -26,6 +26,10 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Choose" => "选择",
             "Install…" => "安装…",
             "Include" => "包含",
+            "All" => "全部",
+            "With updates" => "有更新",
+            "Excluded" => "已排除",
+            "No installation matches this filter." => "没有符合此筛选条件的安装。",
             "Exclude" => "排除",
             "Confirm install" => "确认安装",
             "Another maintenance operation is already running. Try again after it finishes." => {

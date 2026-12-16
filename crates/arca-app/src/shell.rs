@@ -169,6 +169,14 @@ enum Tasks {
 }
 
 /// Read-only installed inventory for the library section.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LibraryFilter {
+    #[default]
+    All,
+    Updates,
+    Excluded,
+}
+
 enum Library {
     Idle,
     Loading,
@@ -193,6 +201,7 @@ pub(crate) struct Shell {
     action: Action,
     library: Library,
     updates: Updates,
+    library_filter: LibraryFilter,
     tasks: Tasks,
     /// Incremented per submitted search; completions for older queries are dropped.
     generation: u64,
@@ -302,6 +311,7 @@ impl Shell {
             action: Action::None,
             library: Library::Idle,
             updates: Updates::Idle,
+            library_filter: LibraryFilter::All,
             tasks: Tasks::Idle,
             generation: 0,
             detail_generation: 0,
@@ -441,8 +451,15 @@ impl Shell {
         if section != Section::Discover {
             self.close_details(cx);
         }
-        if section == Section::Library && matches!(self.library, Library::Idle) {
-            self.load_library(cx);
+        if section == Section::Library {
+            if matches!(self.library, Library::Idle) {
+                self.load_library(cx);
+            }
+            // The "With updates" filter can only be truthful once the update
+            // check has answered, so run the read-only check alongside.
+            if matches!(self.updates, Updates::Idle) {
+                self.load_updates(cx);
+            }
         }
         if section == Section::Updates {
             self.load_updates(cx);
@@ -1218,9 +1235,18 @@ impl Shell {
                             &[("age", &cache_age(now_unix(), observed))],
                         )
                     });
+                    let visible = instances
+                        .iter()
+                        .filter(|instance| self.library_visible(instance))
+                        .count();
+                    let count = if visible == instances.len() {
+                        visible.to_string()
+                    } else {
+                        format!("{visible}/{}", instances.len())
+                    };
                     i18n::fill(
                         t("{count} WinGet-attributed installations{cached}"),
-                        &[("count", &instances.len().to_string()), ("cached", &cached)],
+                        &[("count", &count), ("cached", &cached)],
                     )
                 }
                 Library::Failed(message) => {
@@ -1566,109 +1592,226 @@ impl Shell {
         content.into_any_element()
     }
 
-    fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        match &self.library {
-            Library::Idle | Library::Loading => {
-                empty_pane(theme, self.t("Reading installed software from WinGet…"))
-            }
-            Library::Failed(message) => empty_pane(
-                theme,
-                i18n::fill(self.t("Could not read installed software: {message}"), &[("message", message)]),
+    fn library_filter_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
+        let filters = [
+            ("library-filter-all", "All", LibraryFilter::All),
+            (
+                "library-filter-updates",
+                "With updates",
+                LibraryFilter::Updates,
             ),
-            Library::Ready { instances, .. } if instances.is_empty() => empty_pane(
+            (
+                "library-filter-excluded",
+                "Excluded",
+                LibraryFilter::Excluded,
+            ),
+        ];
+        h_flex()
+            .gap_1()
+            .children(filters.into_iter().map(|(id, label, filter)| {
+                let mut button = Button::new(id).small().label(self.t(label));
+                button = if self.library_filter == filter {
+                    button.primary()
+                } else {
+                    button.ghost()
+                };
+                button.on_click(cx.listener(
+                    move |this: &mut Shell,
+                          _: &ClickEvent,
+                          _: &mut Window,
+                          cx: &mut Context<Shell>| {
+                        this.library_filter = filter;
+                        cx.notify();
+                    },
+                ))
+            }))
+            .into_any_element()
+    }
+
+    fn library_visible(&self, instance: &InstalledInstance) -> bool {
+        match self.library_filter {
+            LibraryFilter::All => true,
+            LibraryFilter::Updates => match &self.updates {
+                Updates::Ready(rows) => rows
+                    .iter()
+                    .any(|row| row.update.instance.package.id == instance.package.id),
+                _ => false,
+            },
+            LibraryFilter::Excluded => self
+                .preferences
+                .update_policy()
+                .is_excluded(&UpdateTarget::of(instance)),
+        }
+    }
+
+    fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let instances = match &self.library {
+            Library::Idle | Library::Loading => {
+                return empty_pane(theme, self.t("Reading installed software from WinGet…"));
+            }
+            Library::Failed(message) => {
+                return empty_pane(
+                    theme,
+                    i18n::fill(
+                        self.t("Could not read installed software: {message}"),
+                        &[("message", message)],
+                    ),
+                );
+            }
+            Library::Ready { instances, .. } => instances,
+        };
+        if instances.is_empty() {
+            return empty_pane(
                 theme,
                 self.t("WinGet did not report any installations it attributes to its community source."),
-            ),
-            Library::Ready { instances, .. } => v_flex()
-                .id("library-list")
-                .size_full()
-                .overflow_y_scroll()
-                .children(instances.iter().enumerate().map(|(index, instance)| {
-                    let ownership = match instance.ownership {
-                        Ownership::Observed { provider } => i18n::fill(
-                            self.t("observed by {provider}"),
-                            &[("provider", provider.as_str())],
-                        ),
-                        Ownership::Unknown => self.t("ownership unknown").to_owned(),
-                    };
-                    let scope = match instance.scope {
-                        InstallScope::User => self.t("user scope"),
-                        InstallScope::Machine => self.t("machine scope"),
-                        InstallScope::Unknown => self.t("scope unknown"),
-                    };
-                    h_flex()
-                        .w_full()
-                        .h(px(catalog::ROW_HEIGHT))
-                        .px(px(24.))
-                        .gap_3()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(theme.border.opacity(0.6))
-                        .child(
-                            Icon::new(IconName::Package)
-                                .text_color(theme.muted_foreground)
-                                .small(),
-                        )
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(instance.package.id.as_str().to_owned()),
-                                )
-                                .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                    format!(
-                                        "{} · {} · {scope} · {ownership}",
-                                        instance.installed_version, instance.package.source
-                                    ),
-                                )),
-                        )
-                        .child(div().flex_1())
-                        .child({
-                            let package = instance.package.clone();
-                            let version = Some(instance.installed_version.clone());
-                            let scope = instance.scope;
-                            Button::new(format!("uninstall-{index}"))
-                                .ghost()
-                                .small()
-                                .label(self.t("Uninstall…"))
-                                .on_click(cx.listener(
-                                    move |this: &mut Shell,
-                                          _: &ClickEvent,
-                                          _: &mut Window,
-                                          cx: &mut Context<Shell>| {
-                                        this.start_operation(
-                                            OperationKind::Uninstall,
-                                            &package,
-                                            version.clone(),
-                                            scope,
-                                            version.clone(),
-                                            cx,
-                                        );
-                                    },
-                                ))
-                        })
-                        .child({
-                            let target = UpdateTarget::of(instance);
-                            let excluded = self.preferences.update_policy().is_excluded(&target);
-                            Button::new(format!("exclude-{index}"))
-                                .ghost()
-                                .small()
-                                .label(if excluded { self.t("Include") } else { self.t("Exclude") })
-                                .on_click(cx.listener(
-                                    move |this: &mut Shell,
-                                          _: &ClickEvent,
-                                          _: &mut Window,
-                                          cx: &mut Context<Shell>| {
-                                        this.toggle_exclusion(target.clone(), cx);
-                                    },
-                                ))
-                        })
-                }))
-                .into_any_element(),
+            );
         }
+        let visible: Vec<&InstalledInstance> = instances
+            .iter()
+            .filter(|instance| self.library_visible(instance))
+            .collect();
+        let header = h_flex()
+            .w_full()
+            .px(px(24.))
+            .py_2()
+            .gap_3()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border.opacity(0.6))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{} / {}", visible.len(), instances.len())),
+            )
+            .child(div().flex_1())
+            .child(self.library_filter_buttons(cx));
+        if visible.is_empty() {
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(empty_pane(
+                    theme,
+                    self.t("No installation matches this filter."),
+                ))
+                .into_any_element();
+        }
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(
+                v_flex()
+                    .id("library-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(
+                        visible
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, instance)| self.library_row(instance, index, theme, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn library_row(
+        &self,
+        instance: &InstalledInstance,
+        index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ownership = match instance.ownership {
+            Ownership::Observed { provider } => i18n::fill(
+                self.t("observed by {provider}"),
+                &[("provider", provider.as_str())],
+            ),
+            Ownership::Unknown => self.t("ownership unknown").to_owned(),
+        };
+        let scope = match instance.scope {
+            InstallScope::User => self.t("user scope"),
+            InstallScope::Machine => self.t("machine scope"),
+            InstallScope::Unknown => self.t("scope unknown"),
+        };
+        h_flex()
+            .w_full()
+            .h(px(catalog::ROW_HEIGHT))
+            .px(px(24.))
+            .gap_3()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border.opacity(0.6))
+            .child(
+                Icon::new(IconName::Package)
+                    .text_color(theme.muted_foreground)
+                    .small(),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(instance.package.id.as_str().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} · {} · {scope} · {ownership}",
+                                instance.installed_version, instance.package.source
+                            )),
+                    ),
+            )
+            .child(div().flex_1())
+            .child({
+                let package = instance.package.clone();
+                let version = Some(instance.installed_version.clone());
+                let scope = instance.scope;
+                Button::new(format!("uninstall-{index}"))
+                    .ghost()
+                    .small()
+                    .label(self.t("Uninstall…"))
+                    .on_click(cx.listener(
+                        move |this: &mut Shell,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Shell>| {
+                            this.start_operation(
+                                OperationKind::Uninstall,
+                                &package,
+                                version.clone(),
+                                scope,
+                                version.clone(),
+                                cx,
+                            );
+                        },
+                    ))
+            })
+            .child({
+                let target = UpdateTarget::of(instance);
+                let excluded = self.preferences.update_policy().is_excluded(&target);
+                Button::new(format!("exclude-{index}"))
+                    .ghost()
+                    .small()
+                    .label(if excluded {
+                        self.t("Include")
+                    } else {
+                        self.t("Exclude")
+                    })
+                    .on_click(cx.listener(
+                        move |this: &mut Shell,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Shell>| {
+                            this.toggle_exclusion(target.clone(), cx);
+                        },
+                    ))
+            })
+            .into_any_element()
     }
 
     fn render_updates(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
