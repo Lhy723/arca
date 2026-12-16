@@ -43,7 +43,7 @@ use crate::material::Material;
 use crate::sources::Source;
 use crate::tray::{self, Tray, TrayCommand};
 
-actions!(arca_shell, [OpenSettings]);
+actions!(arca_shell, [OpenSettings, FocusSearch]);
 
 /// Top-level navigation destinations of the shell.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -301,7 +301,10 @@ pub(crate) struct Shell {
 
 impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.bind_keys([KeyBinding::new("ctrl-shift-f", OpenSettings, None)]);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-shift-f", OpenSettings, None),
+            KeyBinding::new("ctrl-f", FocusSearch, None),
+        ]);
         let identity = catalog::identity_setup();
         let (registry, mapping_store, mapping_warning) =
             (identity.registry, identity.store, identity.warning);
@@ -3908,7 +3911,13 @@ impl Shell {
                                 "down" => this.move_selection(1, cx),
                                 "up" => this.move_selection(-1, cx),
                                 "enter" => this.activate_selection(cx),
-                                "escape" => this.close_details(cx),
+                                "escape" => {
+                                    if matches!(this.action, Action::Confirming { .. }) {
+                                        this.cancel_action(cx);
+                                    } else {
+                                        this.close_details(cx);
+                                    }
+                                }
                                 _ => {}
                             }
                         },
