@@ -1862,6 +1862,11 @@ impl Shell {
                                     } else {
                                         IconName::Moon
                                     }))
+                                    .accessibility_label(if self.dark {
+                                        self.t("Switch to light theme")
+                                    } else {
+                                        self.t("Switch to dark theme")
+                                    })
                                     .tooltip(if self.dark {
                                         self.t("Switch to light theme")
                                     } else {
