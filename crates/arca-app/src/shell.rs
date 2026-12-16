@@ -4216,6 +4216,15 @@ impl Render for Shell {
                     this.open_section(Section::Settings, cx);
                 },
             ))
+            .on_action(cx.listener(
+                |this: &mut Shell,
+                 _: &FocusSearch,
+                 window: &mut Window,
+                 cx: &mut Context<Shell>| {
+                    let handle = this.search.read(cx).focus_handle(cx);
+                    handle.focus(window, cx);
+                },
+            ))
             .child(sidebar)
             .child(main)
             .when(has_detail, |row| row.child(detail))
