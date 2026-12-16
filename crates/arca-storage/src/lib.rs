@@ -7,6 +7,7 @@
 mod atomic;
 mod catalog_cache;
 mod collections;
+mod mappings;
 mod preferences;
 
 pub use catalog_cache::{
@@ -17,7 +18,7 @@ pub use collections::{
     COLLECTIONS_VERSION, Collection, CollectionError, CollectionPackage, bundled_collection_count,
     bundled_collections,
 };
+pub use mappings::{MAPPINGS_VERSION, MappingStore};
 pub use preferences::{
-    BundledMappings, PREFERENCES_VERSION, PreferenceError, PreferenceStore, Preferences,
-    StorageError, bundled_mappings,
+    PREFERENCES_VERSION, PreferenceError, PreferenceStore, Preferences, StorageError,
 };

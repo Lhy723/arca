@@ -12,7 +12,7 @@ use crate::i18n;
 use arca_core::{
     Appearance, AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, ClosedWindowMode,
     Consent, Decision, IdentityRegistry, InstallScope, InstalledInstance, Language,
-    MaintenanceWindow, OperationKind, OperationRequest, Ownership, PackageRef,
+    MaintenanceWindow, MappingGroup, OperationKind, OperationRequest, Ownership, PackageRef,
     ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey, UpdateInteractions,
     UpdateTarget, select,
 };
@@ -20,7 +20,9 @@ use arca_runtime::{AuditRecord, PassPaths};
 use arca_service::{JobOutcome, OperationService};
 
 use crate::clock;
-use arca_storage::{CatalogCache, CatalogStore, Collection, PreferenceStore, Preferences};
+use arca_storage::{
+    CatalogCache, CatalogStore, Collection, MappingStore, PreferenceStore, Preferences,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -221,6 +223,14 @@ pub(crate) struct Shell {
     list_scroll: VirtualListScrollHandle,
     /// Identity mappings used to group offerings from different sources.
     registry: IdentityRegistry,
+    /// Where user-defined identity mappings live, when a profile directory exists.
+    mapping_store: Option<MappingStore>,
+    /// Bundled mapping groups, shown in Settings for provenance.
+    bundled_mappings: Vec<MappingGroup>,
+    /// User groups loaded from the local mapping file.
+    local_mappings: Vec<MappingGroup>,
+    /// Why identity mappings could not be fully loaded, if they could not.
+    mapping_warning: Option<String>,
     /// Source ranking and per-app overrides, loaded from user preferences.
     preferences: Preferences,
     /// Why persisted preferences could not be loaded, if they could not.
@@ -255,8 +265,10 @@ pub(crate) struct Shell {
 impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.bind_keys([KeyBinding::new("ctrl-shift-f", OpenSettings, None)]);
-        let bundled = arca_storage::bundled_mappings();
-        let registry = bundled.registry().clone();
+        let identity = catalog::identity_setup();
+        let (registry, mapping_store, mapping_warning) =
+            (identity.registry, identity.store, identity.warning);
+        let (bundled_mappings, local_mappings) = (identity.bundled, identity.local);
         let (preferences, preference_store, preference_warning) =
             match PreferenceStore::default_location() {
                 Some(store) => match store.load() {
@@ -338,6 +350,10 @@ impl Shell {
             item_sizes: catalog::item_sizes(0),
             list_scroll: VirtualListScrollHandle::new(),
             registry,
+            mapping_store,
+            bundled_mappings,
+            local_mappings,
+            mapping_warning,
             preferences,
             preference_warning,
             cache,
@@ -1190,7 +1206,61 @@ impl Shell {
             .footer(footer)
     }
 
-    /// Writes the cache off the UI thread; failures leave the previous file intact.
+    /// Rebuilds the exact-identity registry from the bundled and local groups.
+    fn rebuild_identity_registry(&mut self) {
+        let mut registry = IdentityRegistry::new(arca_core::COMMUNITY_MAPPINGS_VERSION);
+        let mut warning = None;
+        if let Err(error) = registry.apply_groups(&self.bundled_mappings, false) {
+            warning = Some(format!(
+                "Bundled identity mappings were not applied: {error}"
+            ));
+            registry = IdentityRegistry::new(arca_core::COMMUNITY_MAPPINGS_VERSION);
+        }
+        if !self.local_mappings.is_empty()
+            && let Err(error) = registry.apply_groups(&self.local_mappings, true)
+        {
+            warning = Some(format!("Local identity mappings were not applied: {error}"));
+            self.local_mappings.clear();
+            registry = IdentityRegistry::new(arca_core::COMMUNITY_MAPPINGS_VERSION);
+            let _ = registry.apply_groups(&self.bundled_mappings, false);
+        }
+        self.registry = registry;
+        self.mapping_warning = warning;
+    }
+
+    /// Deletes the local mapping file and reloads the bundled mappings.
+    fn reset_local_mappings(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.mapping_store.clone() else {
+            self.settings_note = Some(
+                self.t("No user profile directory was found; local mappings cannot persist.")
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        };
+        match store.reset() {
+            Ok(()) => {
+                self.local_mappings.clear();
+                self.rebuild_identity_registry();
+                self.settings_note = Some(self.t("Local identity mappings removed.").to_owned());
+            }
+            Err(error) => {
+                self.settings_note = Some(i18n::fill(
+                    self.t("Local identity mappings could not be reset: {warning}"),
+                    &[("warning", &error.to_string())],
+                ));
+            }
+        }
+        // Regrouping needs the ungrouped provider results, so re-run the
+        // current search instead of re-merging already-merged apps.
+        if self.search.read(cx).value().trim().is_empty() {
+            self.refresh_visible();
+            cx.notify();
+        } else {
+            self.search_now(cx);
+        }
+    }
+
     /// Moves one source one slot up or down in the install-source priority.
     fn move_source_priority(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
         let mut priority = self.preferences.source_priority().to_vec();
@@ -3282,6 +3352,74 @@ impl Shell {
                                 )),
                         ),
                 );
+                panel = panel.child(
+                    div()
+                        .pt_4()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("Identity mappings")),
+                );
+                panel = panel.child(
+                    div()
+                        .max_w(px(640.))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(i18n::fill(
+                            self.t("Mappings group exact package IDs from different sources under one app. Display names never group packages. Local groups in {path} take precedence over the bundled ones and are validated on load."),
+                            &[(
+                                "path",
+                                &self
+                                    .mapping_store
+                                    .as_ref()
+                                    .map(|store| store.path().display().to_string())
+                                    .unwrap_or_else(|| "mappings.json".into()),
+                            )],
+                        )),
+                );
+                for group in &self.bundled_mappings {
+                    panel = panel.child(mapping_group_row(theme, group, self.t("bundled")));
+                }
+                if self.local_mappings.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .max_w(px(640.))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(self.t("No local mappings.")),
+                    );
+                } else {
+                    for group in &self.local_mappings {
+                        panel = panel.child(mapping_group_row(theme, group, self.t("local")));
+                    }
+                    panel = panel.child(
+                        div().max_w(px(640.)).child(
+                            Button::new("reset-local-mappings")
+                                .ghost()
+                                .small()
+                                .label(self.t("Reset local mappings"))
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.reset_local_mappings(cx);
+                                    },
+                                )),
+                        ),
+                    );
+                }
+                if let Some(warning) = &self.mapping_warning {
+                    panel = panel.child(
+                        div()
+                            .max_w(px(640.))
+                            .text_xs()
+                            .text_color(theme.warning)
+                            .child(i18n::fill(
+                                self.t("Identity mappings were not fully applied: {warning}"),
+                                &[("warning", warning)],
+                            )),
+                    );
+                }
                 if let Some(note) = &self.settings_note {
                     panel = panel.child(
                         div()
@@ -3484,6 +3622,54 @@ fn official_setup(language: Language, label: &str) -> &'static str {
 }
 
 /// Human-readable name of a package source provider.
+/// One mapping group: its label, origin and exact member identities.
+fn mapping_group_row(
+    theme: &Theme,
+    group: &MappingGroup,
+    origin: &'static str,
+) -> impl IntoElement + use<> {
+    let members = group
+        .members
+        .iter()
+        .map(|member| {
+            format!(
+                "{}:{}:{}",
+                member.provider.as_str(),
+                member.source.as_str(),
+                member.id.as_str()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    v_flex()
+        .max_w(px(640.))
+        .gap_1()
+        .py_1()
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(group.label.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{origin} · {}", group.provenance)),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(members),
+        )
+}
+
 fn provider_label(language: Language, provider: ProviderKind) -> &'static str {
     i18n::tr(
         language,

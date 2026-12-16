@@ -8,10 +8,12 @@
 use std::rc::Rc;
 
 use arca_core::{
-    AvailableUpdate, CatalogApp, CatalogDetails, IdentityRegistry, InstalledInstance,
-    PackageProvider, PackageRef, ProviderError, ProviderHealth, ProviderKind, ProviderResult,
+    AvailableUpdate, CatalogApp, CatalogDetails, CommunityMappings, IdentityRegistry,
+    InstalledInstance, MappingGroup, PackageProvider, PackageRef, ProviderError, ProviderHealth,
+    ProviderKind, ProviderResult,
 };
 use arca_providers::{ScoopInstallation, ScoopProvider, SystemCommandRunner, WingetProvider};
+use arca_storage::MappingStore;
 use gpui_kit::{Pixels, Size, px, size};
 
 use crate::sources::Source;
@@ -63,6 +65,66 @@ pub(crate) fn installed() -> ProviderResult<Vec<InstalledInstance>> {
 
 pub(crate) fn item_sizes(count: usize) -> Rc<Vec<Size<Pixels>>> {
     Rc::new(vec![size(px(0.), px(ROW_HEIGHT)); count])
+}
+
+/// The identity registry plus the mapping data the settings pane shows.
+pub(crate) struct IdentitySetup {
+    pub(crate) registry: IdentityRegistry,
+    pub(crate) store: Option<MappingStore>,
+    pub(crate) bundled: Vec<MappingGroup>,
+    pub(crate) local: Vec<MappingGroup>,
+    pub(crate) warning: Option<String>,
+}
+
+/// Builds the exact-identity registry from the bundled mappings and the user's
+/// local overrides.
+///
+/// Failures are reported rather than hidden: a malformed bundled file or local
+/// file leaves the app grouping nothing and surfaces the reason in Settings.
+pub(crate) fn identity_setup() -> IdentitySetup {
+    let mut setup = IdentitySetup {
+        registry: IdentityRegistry::new(arca_core::COMMUNITY_MAPPINGS_VERSION),
+        store: MappingStore::default_location(),
+        bundled: Vec::new(),
+        local: Vec::new(),
+        warning: None,
+    };
+
+    match CommunityMappings::bundled() {
+        Ok(bundled) => match setup.registry.apply_groups(bundled.mappings(), false) {
+            Ok(()) => setup.bundled = bundled.mappings().to_vec(),
+            Err(error) => {
+                setup.registry = IdentityRegistry::new(arca_core::COMMUNITY_MAPPINGS_VERSION);
+                setup.warning = Some(format!(
+                    "Bundled identity mappings were not applied: {error}"
+                ));
+            }
+        },
+        Err(error) => {
+            setup.warning = Some(format!(
+                "Bundled identity mappings could not be loaded: {error}"
+            ));
+        }
+    }
+
+    if let Some(store) = &setup.store {
+        match store.load() {
+            Ok(local) if !local.is_empty() => match setup.registry.apply_groups(&local, true) {
+                Ok(()) => setup.local = local,
+                Err(error) => {
+                    setup.warning =
+                        Some(format!("Local identity mappings were not applied: {error}"));
+                }
+            },
+            Ok(_) => {}
+            Err(error) => {
+                setup.warning = Some(format!(
+                    "Local identity mappings could not be read: {error}"
+                ));
+            }
+        }
+    }
+    setup
 }
 
 /// Searches every configured read-only source concurrently.

@@ -44,6 +44,24 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Check again" => "重新检查",
             "Dry maintenance pass" => "维护演练",
             "Clear cache" => "清除缓存",
+            "Identity mappings" => "身份映射",
+            "Mappings group exact package IDs from different sources under one app. Display names never group packages. Local groups in {path} take precedence over the bundled ones and are validated on load." => {
+                "映射把来自不同来源的精确包 ID 归为同一个应用。显示名称从不用于分组。{path} 中的本地分组优先于内置分组，并在加载时校验。"
+            }
+            "bundled" => "内置",
+            "local" => "本地",
+            "No local mappings." => "没有本地映射。",
+            "Reset local mappings" => "重置本地映射",
+            "Identity mappings were not fully applied: {warning}" => {
+                "身份映射未能完全应用：{warning}"
+            }
+            "No user profile directory was found; local mappings cannot persist." => {
+                "未找到用户配置目录，本地映射无法持久化。"
+            }
+            "Local identity mappings removed." => "本地身份映射已移除。",
+            "Local identity mappings could not be reset: {warning}" => {
+                "无法重置本地身份映射：{warning}"
+            }
             "Up" => "上移",
             "Down" => "下移",
             "Show" => "显示",

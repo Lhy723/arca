@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use arca_core::Appearance;
 use arca_core::{
-    ClosedWindowMode, IdentityRegistry, Language, MaintenanceWindow, PackageId, ProviderKind,
-    SourceId, SourceKey, UpdatePolicy, UpdateTarget,
+    ClosedWindowMode, Language, MaintenanceWindow, PackageId, ProviderKind, SourceId, SourceKey,
+    UpdatePolicy, UpdateTarget,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -21,7 +21,6 @@ pub const PREFERENCES_VERSION: u32 = 6;
 ///
 /// The registry is intentionally empty: no community-maintained mapping data has
 /// been verified and licensed yet, so Arca must not merge identities on guesses.
-pub const BUNDLED_MAPPING_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum PreferenceError {
@@ -446,34 +445,6 @@ impl PreferenceStore {
     }
 }
 
-/// Bundled community mappings plus their version, for provenance display.
-#[derive(Clone, Debug)]
-pub struct BundledMappings {
-    version: u32,
-    registry: IdentityRegistry,
-}
-
-impl BundledMappings {
-    pub fn version(&self) -> u32 {
-        self.version
-    }
-
-    pub fn registry(&self) -> &IdentityRegistry {
-        &self.registry
-    }
-}
-
-/// The bundled mapping registry for this build.
-///
-/// No verified community mapping data ships yet; the empty registry is the
-/// honest state until provenance and licensing are confirmed.
-pub fn bundled_mappings() -> BundledMappings {
-    BundledMappings {
-        version: BUNDLED_MAPPING_VERSION,
-        registry: IdentityRegistry::new(BUNDLED_MAPPING_VERSION),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,12 +687,5 @@ mod tests {
             preferences.set_per_app_override("bad\nkey", source),
             Err(PreferenceError::AppKeyInvalid)
         );
-    }
-
-    #[test]
-    fn bundled_mappings_start_empty_and_versioned() {
-        let bundled = bundled_mappings();
-        assert_eq!(bundled.version(), BUNDLED_MAPPING_VERSION);
-        assert_eq!(bundled.registry().version(), BUNDLED_MAPPING_VERSION);
     }
 }
