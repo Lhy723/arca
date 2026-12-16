@@ -30,11 +30,15 @@ impl ClosedWindowMode {
     }
 
     /// Parses a stored identifier, rejecting values this build does not know.
+    ///
+    /// `interactive` and `scheduled` are accepted as legacy spellings because
+    /// earlier preview builds wrote them; a preference file must never become
+    /// unreadable because this enum was renamed.
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
-            "foreground" => Some(Self::Foreground),
+            "foreground" | "interactive" => Some(Self::Foreground),
             "tray" => Some(Self::Tray),
-            "scheduler" => Some(Self::Scheduler),
+            "scheduler" | "scheduled" => Some(Self::Scheduler),
             _ => None,
         }
     }
@@ -48,6 +52,18 @@ impl ClosedWindowMode {
 #[cfg(test)]
 mod tests {
     use super::ClosedWindowMode;
+    #[test]
+    fn legacy_mode_codes_still_parse() {
+        assert_eq!(
+            ClosedWindowMode::from_code("interactive"),
+            Some(ClosedWindowMode::Foreground)
+        );
+        assert_eq!(
+            ClosedWindowMode::from_code("scheduled"),
+            Some(ClosedWindowMode::Scheduler)
+        );
+        assert_eq!(ClosedWindowMode::from_code("nonsense"), None);
+    }
 
     #[test]
     fn codes_round_trip() {
