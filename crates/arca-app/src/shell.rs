@@ -211,6 +211,8 @@ pub(crate) struct Shell {
     collections: Vec<Collection>,
     /// Title of the collection currently shown, if any.
     curated: Option<String>,
+    /// Outcome of the last dry maintenance pass started from this window.
+    pass_note: Option<String>,
 }
 
 impl Shell {
@@ -291,6 +293,7 @@ impl Shell {
             cache_warning,
             collections,
             curated: None,
+            pass_note: None,
         };
         if let Some(warning) = collections_warning {
             shell.cache_warning = Some(match shell.cache_warning.take() {
@@ -585,6 +588,44 @@ impl Shell {
     fn dismiss_action(&mut self, cx: &mut Context<Self>) {
         self.action = Action::None;
         cx.notify();
+    }
+
+    /// Runs the shared maintenance pass in dry-run mode: it records what the
+    /// policy would do without asking any provider to mutate the device.
+    fn run_dry_pass(&mut self, cx: &mut Context<Self>) {
+        self.pass_note = Some("Running a dry maintenance pass…".to_owned());
+        cx.notify();
+        let task = cx.background_executor().spawn(async {
+            let paths = PassPaths::discover().map_err(|error| error.to_string())?;
+            let report =
+                arca_runtime::run_pass_at(arca_runtime::WorkerOptions { dry_run: true }, &paths);
+            Ok::<_, String>(match report.outcome {
+                arca_runtime::PassOutcome::AlreadyRunning => {
+                    "Another Arca process is already running a pass.".to_owned()
+                }
+                arca_runtime::PassOutcome::Disabled => {
+                    "Automatic installation is off, so the pass recorded nothing.".to_owned()
+                }
+                arca_runtime::PassOutcome::Ran(rows) => format!(
+                    "{} update(s) planned, {} executed (dry run).",
+                    rows.len(),
+                    report.executed.len()
+                ),
+                arca_runtime::PassOutcome::Failed(error) => format!("Pass failed: {error}"),
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.pass_note = Some(match result {
+                    Ok(note) => note,
+                    Err(error) => format!("Pass could not run: {error}"),
+                });
+                shell.load_tasks(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Reads the append-only audit log so past decisions stay visible.
@@ -1364,7 +1405,7 @@ impl Shell {
         }
     }
 
-    fn render_updates(&self, theme: &Theme) -> AnyElement {
+    fn render_updates(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let rows = match &self.updates {
             Updates::Idle | Updates::Loading => {
                 return empty_pane(theme, "Checking installed software for updates…");
@@ -1381,6 +1422,46 @@ impl Shell {
             );
         }
         let mut list = v_flex().size_full().gap_2().p(px(24.));
+        let note = self.pass_note.clone();
+        let mut toolbar = h_flex().gap_2().items_center();
+        toolbar = toolbar
+            .child(
+                Button::new("recheck-updates")
+                    .ghost()
+                    .small()
+                    .label("Check again")
+                    .on_click(cx.listener(
+                        |this: &mut Shell,
+                         _: &ClickEvent,
+                         _: &mut Window,
+                         cx: &mut Context<Shell>| {
+                            this.load_updates(cx);
+                        },
+                    )),
+            )
+            .child(
+                Button::new("dry-pass")
+                    .ghost()
+                    .small()
+                    .label("Dry maintenance pass")
+                    .on_click(cx.listener(
+                        |this: &mut Shell,
+                         _: &ClickEvent,
+                         _: &mut Window,
+                         cx: &mut Context<Shell>| {
+                            this.run_dry_pass(cx);
+                        },
+                    )),
+            );
+        if let Some(note) = note {
+            toolbar = toolbar.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note),
+            );
+        }
+        list = list.child(toolbar);
         for row in rows {
             let update = &row.update;
             let decision = match &row.decision {
@@ -1925,7 +2006,7 @@ impl Shell {
     fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         match self.section {
             Section::Library => return self.render_library(theme, cx),
-            Section::Updates => return self.render_updates(theme),
+            Section::Updates => return self.render_updates(theme, cx),
             Section::Tasks => return self.render_tasks(theme),
             Section::Settings => {
                 let priority = self.preferences.source_priority().to_vec();
