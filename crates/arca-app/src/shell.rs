@@ -1100,10 +1100,15 @@ impl Shell {
                         failures: inventory.failures,
                     };
                 } else {
-                    shell
-                        .cache
-                        .record_inventory(now_unix(), &inventory.instances);
-                    shell.persist_cache(cx);
+                    // Only a complete observation replaces the cache: a partial
+                    // one would silently drop the rows of the failed source from
+                    // the offline view.
+                    if inventory.failures.is_empty() {
+                        shell
+                            .cache
+                            .record_inventory(now_unix(), &inventory.instances);
+                        shell.persist_cache(cx);
+                    }
                     shell.library = Library::Ready {
                         instances: inventory.instances,
                         cached_at: None,
