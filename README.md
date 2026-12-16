@@ -42,7 +42,7 @@ cargo test --workspace --locked
 
 `cargo build --release -p arca-app` produces `target/release/arca-app.exe` (28.6 MB on the verified host) and renders the same shell as the debug build.
 
-`./scripts/build-msix.ps1` stages that executable with `packaging/AppxManifest.xml` and the tile art, packs `target/msix/Arca.msix` with the SDK's `makeappx` and proves the archive by unpacking it. The package is unsigned: signing needs a certificate whose subject equals the manifest publisher (`CN=Arca Development` by default), so installing it or submitting it to the Store is not validated yet. CI packs and uploads the unsigned artifact to catch manifest or staging breakage.
+`./scripts/build-msix.ps1` stages that executable with `packaging/AppxManifest.xml` and the tile art, packs `target/msix/Arca.msix` with the SDK's `makeappx` and proves the archive by unpacking it. The package is unsigned: signing needs a certificate whose subject equals the manifest publisher (`CN=Arca Development` by default), so installing it or submitting it to the Store is not validated yet. The strategy, the rejected alternatives and the integrity gap are recorded in [`docs/decisions/0011-distribution-and-signing.md`](docs/decisions/0011-distribution-and-signing.md). CI packs and uploads the unsigned artifact to catch manifest or staging breakage.
 
 `cargo run -p xtask -- notices` regenerates `docs/third-party-notices.md` (the transitive dependency inventory with declared license expressions); `--check` fails when it is stale, and CI runs it. The inventory is not a license-text bundle: texts and notices must be collected before distributing binaries.
 
@@ -82,7 +82,7 @@ The per-capability evidence matrix — read-only host probes, captured-output te
 
 ## Safety and privacy
 
-Automatic installation is off by default, uses a 03:00–05:00 window, and the policy defines skip reasons for unknown ownership, exclusions, unchanged versions, new terms, elevation, interactive installers and running apps. The worker re-reads preferences per pass, claims the pass with an exclusive lock, evaluates the policy once before any mutation, writes an audit record for every evaluated update, never answers a prompt, and never retries a mutation. See [`SECURITY.md`](SECURITY.md) for the threat model and [`docs/decisions/0008-updater-lifecycle.md`](docs/decisions/0008-updater-lifecycle.md) for the lifecycle design.
+Automatic installation is off by default, uses a 03:00–05:00 window, and the policy defines skip reasons for unknown ownership, exclusions, unchanged versions, new terms, elevation, interactive installers and running apps. The worker re-reads preferences per pass, claims the pass with an exclusive lock, re-evaluates the policy before each mutation and records a skip when it changed mid-pass, writes an audit record for every decision as it happens, never answers a prompt, and never retries a mutation. See [`SECURITY.md`](SECURITY.md) for the threat model and [`docs/decisions/0008-updater-lifecycle.md`](docs/decisions/0008-updater-lifecycle.md) for the lifecycle design.
 
 No telemetry, account or Arca-operated service exists. All persistence is local:
 
