@@ -4081,7 +4081,14 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{advance_selection, is_openable_url, shifted_window, store_page_url};
+    use super::{
+        LibraryFilter, Updates, advance_selection, instance_visible, is_openable_url,
+        shifted_window, store_page_url,
+    };
+    use arca_core::{
+        InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderKind, SourceId,
+        UpdatePolicy, UpdateTarget,
+    };
 
     fn instance(scope: InstallScope) -> InstalledInstance {
         InstalledInstance {
@@ -4096,6 +4103,44 @@ mod tests {
                 provider: ProviderKind::Winget,
             },
         }
+    }
+
+    #[test]
+    fn duplicate_scopes_are_two_rows_and_share_one_exclusion() {
+        let user = instance(InstallScope::User);
+        let machine = instance(InstallScope::Machine);
+        let policy = UpdatePolicy::default();
+        assert!(instance_visible(
+            &user,
+            LibraryFilter::All,
+            &Updates::Idle,
+            &policy
+        ));
+        assert!(instance_visible(
+            &machine,
+            LibraryFilter::All,
+            &Updates::Idle,
+            &policy
+        ));
+        assert!(!instance_visible(
+            &user,
+            LibraryFilter::Updates,
+            &Updates::Idle,
+            &policy
+        ));
+
+        let mut excluded = UpdatePolicy::default();
+        excluded.exclude(UpdateTarget::of(&user));
+        assert!(instance_visible(
+            &user,
+            LibraryFilter::Excluded,
+            &Updates::Idle,
+            &excluded
+        ));
+        assert!(
+            instance_visible(&machine, LibraryFilter::Excluded, &Updates::Idle, &excluded),
+            "an exclusion targets the package, so the other scope shows too"
+        );
     }
 
     #[test]
