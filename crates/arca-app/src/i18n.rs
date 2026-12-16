@@ -28,8 +28,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Update…" => "更新…",
             "Installed {version}." => "已安装 {version}。",
             "Checking the installed state…" => "正在检查已安装状态…",
-            "Runs winget upgrade for {id} in {source}. You will see the exact command and agreements first." => {
-                "对 {source} 中的 {id} 运行 winget upgrade。你会先看到确切的命令和协议。"
+            "Runs winget upgrade for {id} in {source}. You will see the exact command and its agreement flags first." => {
+                "对 {source} 中的 {id} 运行 winget upgrade。你会先看到确切的命令及其协议参数。"
             }
             "Installed {version}. This source is read-only in this build, so no update is offered." => {
                 "已安装 {version}。此来源在当前版本中为只读，因此不提供更新。"
@@ -175,8 +175,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "WinGet 未报告归属于其社区来源的安装。"
             }
             "Editorial" => "编辑精选",
-            "Runs winget install for {} in {}. You will see the exact command and agreements first." => {
-                "将在此来源中运行 winget install {}。你会先看到确切命令与协议。"
+            "Runs winget install for {} in {}. You will see the exact command and its agreement flags first." => {
+                "将在此来源中运行 winget install {}。你会先看到确切命令及其协议参数。"
             }
             "Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply." => {
                 "Arca 将运行 winget，并附加 --accept-package-agreements --accept-source-agreements。这会在本设备上更改软件；来源自身的校验仍然有效。"
@@ -337,8 +337,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "The exact manager command could not be built for this request." => {
                 "无法为此请求构建确切的包管理器命令。"
             }
-            "Runs winget install for {id} in {source}. You will see the exact command and agreements first." => {
-                "将在 {source} 中运行 winget install {id}。你会先看到确切命令与协议。"
+            "Runs winget install for {id} in {source}. You will see the exact command and its agreement flags first." => {
+                "将在 {source} 中运行 winget install {id}。你会先看到确切命令及其协议参数。"
             }
             "Arca installs from the first eligible source below. Updates and uninstalls always use the source that owns the installation." => {
                 "Arca 从下方第一个可用来源安装。更新与卸载始终使用拥有该安装的来源。"

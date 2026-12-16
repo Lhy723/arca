@@ -2994,7 +2994,7 @@ impl Shell {
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(i18n::fill(
-                                        self.t("Runs winget upgrade for {id} in {source}. You will see the exact command and agreements first."),
+                                        self.t("Runs winget upgrade for {id} in {source}. You will see the exact command and its agreement flags first."),
                                         &[
                                             ("id", details.package.id.as_str()),
                                             ("source", details.package.source.as_str()),
@@ -3036,7 +3036,7 @@ impl Shell {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(i18n::fill(
-                                    self.t("Runs winget install for {id} in {source}. You will see the exact command and agreements first."),
+                                    self.t("Runs winget install for {id} in {source}. You will see the exact command and its agreement flags first."),
                                     &[
                                         ("id", details.package.id.as_str()),
                                         ("source", details.package.source.as_str()),
