@@ -2727,31 +2727,48 @@ impl Shell {
             .items_center()
             .border_b_1()
             .border_color(theme.border.opacity(0.6))
-            .child(
-                Icon::new(IconName::Package)
-                    .text_color(theme.muted_foreground)
-                    .small(),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
+            .child({
+                // The row's own area opens the package, like a Discover row;
+                // the buttons beside it keep their own click targets.
+                let package = instance.package.clone();
+                div()
+                    .id(format!("library-row-{index}"))
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .cursor_pointer()
+                    .on_click(cx.listener(
+                        move |this: &mut Shell,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Shell>| {
+                            this.load_details(package.clone(), cx);
+                        },
+                    ))
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(instance.package.id.as_str().to_owned()),
+                        Icon::new(IconName::Package)
+                            .text_color(theme.muted_foreground)
+                            .small(),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} · {} · {scope} · {ownership}",
-                                instance.installed_version, instance.package.source
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(instance.package.id.as_str().to_owned()),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!(
+                                    "{} · {} · {scope} · {ownership}",
+                                    instance.installed_version, instance.package.source
+                                ),
                             )),
-                    ),
-            )
-            .child(div().flex_1())
+                    )
+            })
             .child({
                 // A source that cannot uninstall must not look like it can.
                 let package = instance.package.clone();
@@ -2884,29 +2901,41 @@ impl Shell {
             list = list.child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(update.instance.package.id.as_str().to_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} → {} · {}",
-                                update.instance.installed_version,
-                                update.available_version,
-                                update.instance.package.source
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(decision),
-                    )
+                    .child({
+                        let package = update.instance.package.clone();
+                        v_flex()
+                            .id(format!("update-row-{}", package.id.as_str()))
+                            .gap_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |this: &mut Shell,
+                                      _: &ClickEvent,
+                                      _: &mut Window,
+                                      cx: &mut Context<Shell>| {
+                                    this.load_details(package.clone(), cx);
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(update.instance.package.id.as_str().to_owned()),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!(
+                                    "{} → {} · {}",
+                                    update.instance.installed_version,
+                                    update.available_version,
+                                    update.instance.package.source
+                                ),
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(decision),
+                            )
+                    })
                     .child({
                         let package = update.instance.package.clone();
                         let scope = update.instance.scope;
@@ -3226,6 +3255,7 @@ impl Shell {
                 capabilities,
             } => {
                 let advanced = self.preferences.advanced();
+                let _ = capabilities;
                 let mut content = v_flex()
                     .gap_3()
                     .child(
@@ -3365,11 +3395,18 @@ impl Shell {
                             )),
                     );
                 }
-                content
-                    .child(preference_row)
-                    .child(self.render_detail_action(theme, Some(capabilities), Some(details), cx))
-                    .into_any_element()
+                content.child(preference_row).into_any_element()
             }
+        };
+
+        // The action stays pinned below the scrolling metadata: a long
+        // description must never push "Install" or "Update" out of sight.
+        let action = match &self.detail {
+            Detail::Ready {
+                details,
+                capabilities,
+            } => Some(self.render_detail_action(theme, Some(capabilities), Some(details), cx)),
+            _ => None,
         };
 
         v_flex()
@@ -3379,7 +3416,6 @@ impl Shell {
             .flex_shrink_0()
             .gap_3()
             .p(px(20.))
-            .overflow_y_scroll()
             .border_l_1()
             .border_color(theme.border.opacity(0.7))
             .bg(theme.sidebar.opacity(0.45))
@@ -3399,7 +3435,16 @@ impl Shell {
                         )),
                 ),
             )
-            .child(body)
+            .child(
+                div()
+                    .id("detail-body")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .when_some(action, |panel, action| panel.child(action))
             .into_any_element()
     }
 
