@@ -2622,28 +2622,38 @@ impl Shell {
             )
             .child(div().flex_1())
             .child({
+                // A source that cannot uninstall must not look like it can.
                 let package = instance.package.clone();
                 let version = Some(instance.installed_version.clone());
                 let scope = instance.scope;
-                Button::new(format!("uninstall-{index}"))
-                    .ghost()
-                    .small()
-                    .label(self.t("Uninstall…"))
-                    .on_click(cx.listener(
-                        move |this: &mut Shell,
-                              _: &ClickEvent,
-                              _: &mut Window,
-                              cx: &mut Context<Shell>| {
-                            this.start_operation(
-                                OperationKind::Uninstall,
-                                &package,
-                                version.clone(),
-                                scope,
-                                version.clone(),
-                                cx,
-                            );
-                        },
-                    ))
+                if uninstall_available(package.provider) {
+                    Button::new(format!("uninstall-{index}"))
+                        .ghost()
+                        .small()
+                        .label(self.t("Uninstall…"))
+                        .on_click(cx.listener(
+                            move |this: &mut Shell,
+                                  _: &ClickEvent,
+                                  _: &mut Window,
+                                  cx: &mut Context<Shell>| {
+                                this.start_operation(
+                                    OperationKind::Uninstall,
+                                    &package,
+                                    version.clone(),
+                                    scope,
+                                    version.clone(),
+                                    cx,
+                                );
+                            },
+                        ))
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(self.t("uninstall is not offered for this source"))
+                        .into_any_element()
+                }
             })
             .child({
                 let target = UpdateTarget::of(instance);
@@ -4505,6 +4515,14 @@ fn instance_visible(
     }
 }
 
+/// Whether a Library row may offer an uninstall for this source.
+///
+/// A source whose adapter cannot uninstall must not present the operation at
+/// all; the consent card would otherwise promise something it cannot do.
+fn uninstall_available(provider: ProviderKind) -> bool {
+    arca_providers::declared_capabilities(provider).uninstall
+}
+
 fn empty_pane(theme: &Theme, message: impl Into<gpui_kit::SharedString>) -> AnyElement {
     div()
         .size_full()
@@ -4577,7 +4595,7 @@ impl Render for Shell {
 mod tests {
     use super::{
         DetailOffer, LibraryFilter, Updates, advance_selection, detail_offer, installed_in,
-        instance_visible, is_openable_url, shifted_window, store_page_url,
+        instance_visible, is_openable_url, shifted_window, store_page_url, uninstall_available,
     };
     use arca_core::{
         InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
@@ -4762,6 +4780,13 @@ mod tests {
             detail_offer(false, &capabilities(false, false)),
             DetailOffer::ReadOnly
         );
+    }
+
+    #[test]
+    fn a_row_only_offers_uninstall_when_the_source_can() {
+        assert!(uninstall_available(ProviderKind::Winget));
+        assert!(!uninstall_available(ProviderKind::MsStore));
+        assert!(!uninstall_available(ProviderKind::Scoop));
     }
 
     #[test]

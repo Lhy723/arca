@@ -19,6 +19,7 @@ use arca_core::{
     ProviderKind, ProviderResult, SourceId,
 };
 
+use crate::declared_capabilities;
 use crate::runner::{CommandOutput, CommandRequest, CommandRunner};
 use crate::table::{parse_table, strip_ansi};
 
@@ -172,20 +173,7 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            // `scoop status` needs a bucket refresh over the network and its
-            // update table has not been captured or verified yet.
-            check_updates: false,
-            // Live-verified once on 2026-12-16: a consented `install brotli`
-            // through Arca produced `scoop list` output for `main`. Update and
-            // uninstall share the command path but have not been exercised
-            // against a real installation, so they stay unavailable until a
-            // disposable-VM run records them (ADR 0003, ADR 0009).
-            install: true,
-            update: false,
-            uninstall: false,
-            ..ProviderCapabilities::read_only()
-        }
+        declared_capabilities(ProviderKind::Scoop)
     }
 
     fn health(&self) -> ProviderResult<ProviderHealth> {

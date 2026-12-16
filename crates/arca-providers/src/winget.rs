@@ -12,6 +12,7 @@ use arca_core::{
     ProviderHealth, ProviderKind, ProviderResult, SourceId,
 };
 
+use crate::declared_capabilities;
 use crate::runner::{CommandOutput, CommandRequest, CommandRunner};
 use crate::table;
 
@@ -60,12 +61,7 @@ impl<R: CommandRunner> WingetProvider<R> {
             runner,
             source: community_source(),
             kind: ProviderKind::Winget,
-            capabilities: ProviderCapabilities {
-                install: true,
-                update: true,
-                uninstall: true,
-                ..ProviderCapabilities::read_only()
-            },
+            capabilities: declared_capabilities(ProviderKind::Winget),
             program: "winget".to_owned(),
         }
     }
@@ -76,12 +72,7 @@ impl<R: CommandRunner> WingetProvider<R> {
             runner,
             source,
             kind: ProviderKind::Winget,
-            capabilities: ProviderCapabilities {
-                install: true,
-                update: true,
-                uninstall: true,
-                ..ProviderCapabilities::read_only()
-            },
+            capabilities: declared_capabilities(ProviderKind::Winget),
             program: "winget".to_owned(),
         }
     }
@@ -96,11 +87,7 @@ impl<R: CommandRunner> WingetProvider<R> {
             runner,
             source: msstore_source(),
             kind: ProviderKind::MsStore,
-            capabilities: ProviderCapabilities {
-                list_installed: false,
-                check_updates: false,
-                ..ProviderCapabilities::read_only()
-            },
+            capabilities: declared_capabilities(ProviderKind::MsStore),
             program: "winget".to_owned(),
         }
     }
