@@ -10,11 +10,12 @@ use std::rc::Rc;
 
 use crate::i18n;
 use arca_core::{
-    Appearance, AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, ClosedWindowMode,
-    Consent, Decision, IdentityRegistry, InstallScope, InstalledInstance, Language,
-    MaintenanceWindow, MappingGroup, OperationKind, OperationRequest, Ownership, PackageRef,
-    ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey, UpdateInteractions,
-    UpdateTarget, select,
+    Appearance, AvailableUpdate, CandidateOutcome, CatalogApp, CatalogDetails, ChoiceReason,
+    ClosedWindowMode, Consent, Decision, DiagnosticsReport, IdentityRegistry, InstallScope,
+    InstalledInstance, JobReport, Language, MaintenanceWindow, MappingGroup, OperationKind,
+    OperationRequest, Ownership, PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind,
+    Selection, SourceKey, SourceReport, UpdateInteractions, UpdatePlan, UpdateTarget, select,
+    update_plan,
 };
 
 use arca_runtime::{AuditRecord, PassPaths};
@@ -2430,6 +2431,50 @@ impl Shell {
 
     fn render_tasks(&self, theme: &Theme) -> AnyElement {
         let mut content = v_flex().gap_3();
+        if let Some(plan) = self.update_plan() {
+            let selected = plan.selected.len();
+            let skipped = plan
+                .candidates
+                .iter()
+                .filter(|(_, outcome)| matches!(outcome, CandidateOutcome::Skipped(_)))
+                .count();
+            content = content.child(
+                v_flex()
+                    .gap_1()
+                    .p_3()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border.opacity(0.7))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(self.t("Update-all preview")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(i18n::fill(
+                                self.t(
+                                    "{selected} update(s) eligible, {skipped} skipped by policy.",
+                                ),
+                                &[
+                                    ("selected", &selected.to_string()),
+                                    ("skipped", &skipped.to_string()),
+                                ],
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(self.t(
+                            "This is a preview only; each update still needs its own confirmation.",
+                        )),
+                    ),
+            );
+        }
         match &self.tasks {
             Tasks::Idle | Tasks::Loading => {
                 content = content.child(empty_pane(theme, self.t("Reading maintenance records…")));
