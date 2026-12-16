@@ -2565,6 +2565,7 @@ impl Shell {
                     ))
                     .child(
                         h_flex()
+                            .items_center()
                             .gap_2()
                             .child(
                                 div()
