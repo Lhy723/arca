@@ -63,6 +63,12 @@ pub enum ProviderError {
     Timeout,
     #[error("operation was canceled")]
     Canceled,
+    /// The manager ran to completion and refused the change. Unlike
+    /// `Unavailable`, the manager itself is healthy: the refusal is about this
+    /// exact request (elevation, policy, a conflict) and is worth reporting as
+    /// the manager's own words.
+    #[error("the manager refused the operation: {reason}")]
+    OperationFailed { reason: String },
 }
 
 /// A package provider port.

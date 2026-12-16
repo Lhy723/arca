@@ -83,6 +83,22 @@ fn expect_error<T>(result: ProviderResult<T>, context: &str) -> ProviderError {
     }
 }
 
+fn assert_refused(error: ProviderError, diagnostic: &str) {
+    match error {
+        ProviderError::OperationFailed { reason } => {
+            assert!(
+                reason.contains("exited with"),
+                "reason lacks the exit status: {reason}"
+            );
+            assert!(
+                reason.contains(diagnostic.trim()),
+                "reason lacks the diagnostic: {reason}"
+            );
+        }
+        other => panic!("expected OperationFailed, got {other:?}"),
+    }
+}
+
 fn assert_unavailable(error: ProviderError, diagnostic: &str) {
     match error {
         ProviderError::Unavailable { reason } => {
@@ -359,7 +375,7 @@ fn unexpected_hex_exit_code_is_a_typed_unavailable_error() {
         provider(Some(TRANSIENT_HRESULT), "", diagnostic).install(&package, None),
         "install with transient failure",
     );
-    assert_unavailable(error, diagnostic);
+    assert_refused(error, diagnostic);
 }
 
 #[test]
@@ -473,5 +489,26 @@ fn malformed_details_return_typed_invalid_output_errors() {
             matches!(&error, ProviderError::InvalidOutput { .. }),
             "details accepted malformed input {input:?}: {error:?}"
         );
+    }
+}
+
+#[test]
+fn an_elevated_user_scope_refusal_is_reported_as_permission_denied() {
+    let diagnostic = "The requested operation is not permitted from an administrator context on packages installed within the user scope.\r\n";
+    let package = winget_ref("jqlang.jq");
+
+    let error = expect_error(
+        provider(Some(-1978335187), "", diagnostic).install(&package, None),
+        "install refused from an elevated context",
+    );
+    match error {
+        ProviderError::PermissionDenied { reason } => {
+            assert!(reason.contains("administrator context"), "{reason}");
+            assert!(
+                reason.contains("without administrator rights"),
+                "the reason must carry the remedy: {reason}"
+            );
+        }
+        other => panic!("expected PermissionDenied, got {other:?}"),
     }
 }

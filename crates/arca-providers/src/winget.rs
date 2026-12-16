@@ -173,13 +173,7 @@ impl<R: CommandRunner> WingetProvider<R> {
         {
             return Err(ProviderError::NotFound);
         }
-        Err(ProviderError::Unavailable {
-            reason: format!(
-                "winget {subcommand} exited with {:?}: {}",
-                output.code,
-                first_reported_line(&output)
-            ),
-        })
+        Err(mutation_failure(subcommand, &output))
     }
 }
 
@@ -575,6 +569,36 @@ fn require_success(output: &CommandOutput) -> ProviderResult<()> {
             first_reported_line(output)
         ),
     })
+}
+
+/// winget's own diagnostic when it refuses a user-scope change from an elevated
+/// process. It is a property of the request, not of the installation.
+const ELEVATED_CONTEXT_MARKER: &str = "administrator context";
+
+/// A refused mutation is reported as a refusal, never as a broken manager.
+///
+/// The elevated-context case is the one every administrator-run copy of Arca
+/// hits: winget exits non-zero and nothing else in the UI explains it, so the
+/// reason carries the remedy the user has to apply.
+fn mutation_failure(subcommand: &str, output: &CommandOutput) -> ProviderError {
+    let command = if subcommand.is_empty() {
+        "winget".to_owned()
+    } else {
+        format!("winget {subcommand}")
+    };
+    let reason = format!(
+        "{command} exited with {:?}: {}",
+        output.code,
+        first_reported_line(output)
+    );
+    if outputs_contain(output, ELEVATED_CONTEXT_MARKER) {
+        return ProviderError::PermissionDenied {
+            reason: format!(
+                "{reason} (winget refuses user-scope changes from an elevated process; restart Arca without administrator rights)"
+            ),
+        };
+    }
+    ProviderError::OperationFailed { reason }
 }
 
 fn first_reported_line(output: &CommandOutput) -> String {

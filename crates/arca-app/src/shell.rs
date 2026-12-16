@@ -192,6 +192,15 @@ enum Updates {
 ///
 /// Matching uses the source-qualified target: the same native id from another
 /// provider or another bucket is a different package.
+/// Whether an installed row matches the search text.
+///
+/// Only the source-qualified package id is searched: the row's display name is
+/// derived from the id, so matching the id covers what the user can see.
+fn instance_matches_query(instance: &InstalledInstance, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty() || instance.package.id.as_str().to_lowercase().contains(&query)
+}
+
 fn installed_in<'a>(
     instances: &'a [InstalledInstance],
     package: &PackageRef,
@@ -258,6 +267,9 @@ pub(crate) struct Shell {
     dark: bool,
     material: Material,
     search: Entity<InputState>,
+    /// Current search text, mirrored from the input so the library can filter
+    /// without borrowing the input entity during render.
+    search_text: String,
     _search_subscription: Subscription,
     catalog: Catalog,
     /// Provider filter for the Discover list; `None` shows every source.
@@ -397,11 +409,19 @@ impl Shell {
         let subscription = cx.subscribe(
             &search,
             |this: &mut Shell,
-             _: Entity<InputState>,
+             input: Entity<InputState>,
              event: &InputEvent,
              cx: &mut Context<Shell>| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.search_now(cx);
+                    return;
+                }
+                // The library filters as the user types: an installed list of a
+                // hundred rows is otherwise unfindable without scrolling.
+                let text = input.read(cx).value().to_string();
+                if text != this.search_text {
+                    this.search_text = text;
+                    cx.notify();
                 }
             },
         );
@@ -413,6 +433,7 @@ impl Shell {
             dark,
             material: Material::Solid,
             search,
+            search_text: String::new(),
             _search_subscription: subscription,
             catalog: Catalog::Idle,
             source_filter: None,
@@ -993,9 +1014,9 @@ impl Shell {
             let outcome = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
                 shell.action = Action::Finished { outcome };
-                shell.library = Library::Idle;
-                // The next Updates/Q visit re-reads the real state instead of
-                // showing a version the operation just changed.
+                // Re-read the device now: the detail pane and the library rows
+                // must stop offering the operation that just ran.
+                shell.load_library(cx);
                 shell.updates = Updates::Idle;
                 cx.notify();
             });
@@ -2516,7 +2537,7 @@ impl Shell {
             self.library_filter,
             &self.updates,
             self.preferences.update_policy(),
-        )
+        ) && instance_matches_query(instance, &self.search_text)
     }
 
     fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -3412,6 +3433,21 @@ impl Shell {
                         .into_any_element(),
                 }
             }
+            // The consent and result card is rendered by the shell-wide bar so a
+            // scrolled detail pane cannot clip its buttons.
+            Action::Confirming { .. } | Action::Running { .. } | Action::Finished { .. } => {
+                div().into_any_element()
+            }
+        }
+    }
+
+    /// The consent, running and result card.
+    ///
+    /// It is docked at the bottom of the window rather than inside the detail
+    /// pane: a long description or a 175% scale used to push the buttons past
+    /// the window edge, where they could not be clicked at all.
+    fn render_action_card(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        match &self.action {
             Action::Confirming {
                 request,
                 offered_version,
@@ -3580,7 +3616,8 @@ impl Shell {
                             )),
                     )
                     .into_any_element()
-            }
+            },
+            _ => div().into_any_element(),
         }
     }
 
@@ -3589,14 +3626,20 @@ impl Shell {
     /// Library and Updates start operations without opening a detail pane, so
     /// the exact request must still be visible and cancellable there.
     fn render_operation_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if matches!(self.action, Action::None) || !matches!(self.detail, Detail::Closed) {
+        if matches!(self.action, Action::None) {
             return div().into_any_element();
         }
         div()
             .w_full()
-            .px(px(24.))
-            .pb(px(12.))
-            .child(self.render_detail_action(theme, None, None, cx))
+            .child(
+                div()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .child(self.render_action_card(theme, cx)),
+            )
             .into_any_element()
     }
 
@@ -4597,53 +4640,74 @@ impl Render for Shell {
                     .gap_2()
                     .child(header),
             )
-            .child(div().flex_1().min_h_0().w_full().child(list))
-            .child(self.render_operation_bar(&theme, cx));
+            .child(div().flex_1().min_h_0().w_full().child(list));
 
         let detail = self.render_detail(&theme, cx);
         let has_detail = !matches!(self.detail, Detail::Closed);
+        let operation_bar = self.render_operation_bar(&theme, cx);
+        let has_operation_bar = !matches!(self.action, Action::None);
 
-        h_flex()
-            .id("shell-root")
+        div()
+            .relative()
             .size_full()
-            .text_color(theme.foreground)
-            .on_action(cx.listener(
-                |this: &mut Shell, _: &OpenSettings, _: &mut Window, cx: &mut Context<Shell>| {
-                    this.open_section(Section::Settings, cx);
-                },
-            ))
-            .on_action(cx.listener(
-                |this: &mut Shell,
-                 _: &FocusSearch,
-                 window: &mut Window,
-                 cx: &mut Context<Shell>| {
-                    let handle = this.search.read(cx).focus_handle(cx);
-                    handle.focus(window, cx);
-                },
-            ))
-            .on_key_down(cx.listener(
-                |this: &mut Shell,
-                 event: &KeyDownEvent,
-                 _: &mut Window,
-                 cx: &mut Context<Shell>| {
-                    if event.keystroke.key != "escape" {
-                        return;
-                    }
-                    // Escape must reach this even when a button holds focus:
-                    // a pending confirmation is the one thing it cancels first.
-                    match escape_action(
-                        matches!(this.action, Action::Confirming { .. }),
-                        !matches!(this.detail, Detail::Closed),
-                    ) {
-                        EscapeAction::CancelConfirmation => this.cancel_action(cx),
-                        EscapeAction::CloseDetails => this.close_details(cx),
-                        EscapeAction::Nothing => {}
-                    }
-                },
-            ))
-            .child(sidebar)
-            .child(main)
-            .when(has_detail, |row| row.child(detail))
+            .child(
+                h_flex()
+                    .id("shell-root")
+                    .size_full()
+                    .text_color(theme.foreground)
+                    .on_action(cx.listener(
+                        |this: &mut Shell,
+                         _: &OpenSettings,
+                         _: &mut Window,
+                         cx: &mut Context<Shell>| {
+                            this.open_section(Section::Settings, cx);
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this: &mut Shell,
+                         _: &FocusSearch,
+                         window: &mut Window,
+                         cx: &mut Context<Shell>| {
+                            let handle = this.search.read(cx).focus_handle(cx);
+                            handle.focus(window, cx);
+                        },
+                    ))
+                    .on_key_down(cx.listener(
+                        |this: &mut Shell,
+                         event: &KeyDownEvent,
+                         _: &mut Window,
+                         cx: &mut Context<Shell>| {
+                            if event.keystroke.key != "escape" {
+                                return;
+                            }
+                            // Escape must reach this even when a button holds focus:
+                            // a pending confirmation is the one thing it cancels first.
+                            match escape_action(
+                                matches!(this.action, Action::Confirming { .. }),
+                                !matches!(this.detail, Detail::Closed),
+                            ) {
+                                EscapeAction::CancelConfirmation => this.cancel_action(cx),
+                                EscapeAction::CloseDetails => this.close_details(cx),
+                                EscapeAction::Nothing => {}
+                            }
+                        },
+                    ))
+                    .child(sidebar)
+                    .child(main)
+                    .when(has_detail, |row| row.child(detail)),
+            )
+            .when(has_operation_bar, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .px(px(24.))
+                        .pb(px(16.))
+                        .child(operation_bar),
+                )
+            })
     }
 }
 
@@ -4685,6 +4749,16 @@ mod tests {
                 available_version: "2.48.0".to_owned(),
             },
         }
+    }
+
+    #[test]
+    fn the_library_search_matches_the_package_id_case_insensitively() {
+        let instance = instance(InstallScope::User);
+        assert!(super::instance_matches_query(&instance, ""));
+        assert!(super::instance_matches_query(&instance, "  "));
+        assert!(super::instance_matches_query(&instance, "git"));
+        assert!(super::instance_matches_query(&instance, "GIT.GIT"));
+        assert!(!super::instance_matches_query(&instance, "ripgrep"));
     }
 
     #[test]
