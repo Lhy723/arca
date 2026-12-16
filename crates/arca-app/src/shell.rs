@@ -640,19 +640,17 @@ impl Shell {
     /// Runs the shared maintenance pass in dry-run mode: it records what the
     /// policy would do without asking any provider to mutate the device.
     fn run_dry_pass(&mut self, cx: &mut Context<Self>) {
-        self.pass_note = Some("Running a dry maintenance pass…".to_owned());
+        self.pass_note = Some(self.t("Running a dry maintenance pass…").to_owned());
         cx.notify();
-        let task = cx.background_executor().spawn(async {
+        let already_running = self.t("Another Arca process is already running a pass.");
+        let disabled = self.t("Automatic installation is off, so the pass recorded nothing.");
+        let task = cx.background_executor().spawn(async move {
             let paths = PassPaths::discover().map_err(|error| error.to_string())?;
             let report =
                 arca_runtime::run_pass_at(arca_runtime::WorkerOptions { dry_run: true }, &paths);
             Ok::<_, String>(match report.outcome {
-                arca_runtime::PassOutcome::AlreadyRunning => {
-                    "Another Arca process is already running a pass.".to_owned()
-                }
-                arca_runtime::PassOutcome::Disabled => {
-                    "Automatic installation is off, so the pass recorded nothing.".to_owned()
-                }
+                arca_runtime::PassOutcome::AlreadyRunning => already_running.to_owned(),
+                arca_runtime::PassOutcome::Disabled => disabled.to_owned(),
                 arca_runtime::PassOutcome::Ran(rows) => format!(
                     "{} update(s) planned, {} executed (dry run).",
                     rows.len(),
@@ -1010,7 +1008,7 @@ impl Shell {
                 })
                 .detach();
         }
-        self.settings_note = Some("Offline cache cleared.".to_owned());
+        self.settings_note = Some(self.t("Offline cache cleared.").to_owned());
         cx.notify();
     }
 
@@ -1550,7 +1548,7 @@ impl Shell {
                             Button::new(format!("exclude-{index}"))
                                 .ghost()
                                 .small()
-                                .label(if excluded { "Include" } else { "Exclude" })
+                                .label(if excluded { self.t("Include") } else { self.t("Exclude") })
                                 .on_click(cx.listener(
                                     move |this: &mut Shell,
                                           _: &ClickEvent,
@@ -1571,7 +1569,13 @@ impl Shell {
                 return empty_pane(theme, self.t("Checking installed software for updates…"));
             }
             Updates::Failed(message) => {
-                return empty_pane(theme, format!("Updates are unavailable: {message}"));
+                return empty_pane(
+                    theme,
+                    i18n::fill(
+                        self.t("Updates are unavailable: {message}"),
+                        &[("message", message)],
+                    ),
+                );
             }
             Updates::Ready(rows) => rows,
         };
@@ -1625,9 +1629,10 @@ impl Shell {
         for row in rows {
             let update = &row.update;
             let decision = match &row.decision {
-                Decision::Allowed { from, to, .. } => {
-                    format!("ready to update automatically from {from} to {to}")
-                }
+                Decision::Allowed { from, to, .. } => i18n::fill(
+                    self.t("ready to update automatically from {from} to {to}"),
+                    &[("from", from.as_str()), ("to", to.as_str())],
+                ),
                 Decision::Skipped { reason, .. } => self.t(reason.message()).to_owned(),
             };
             list = list.child(
@@ -2663,7 +2668,10 @@ impl Shell {
                             .max_w(px(640.))
                             .text_xs()
                             .text_color(theme.warning)
-                            .child(format!("Preferences were not loaded: {warning}")),
+                            .child(i18n::fill(
+                                self.t("Preferences were not loaded: {warning}"),
+                                &[("warning", warning)],
+                            )),
                     );
                 }
                 if let Some(warning) = &self.cache_warning {
@@ -2672,7 +2680,10 @@ impl Shell {
                             .max_w(px(640.))
                             .text_xs()
                             .text_color(theme.warning)
-                            .child(format!("Offline results are unavailable: {warning}")),
+                            .child(i18n::fill(
+                                self.t("Offline results are unavailable: {warning}"),
+                                &[("warning", warning)],
+                            )),
                     );
                 }
                 return panel.into_any_element();

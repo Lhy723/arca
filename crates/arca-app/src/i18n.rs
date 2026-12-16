@@ -25,6 +25,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Clear" => "清除",
             "Choose" => "选择",
             "Install…" => "安装…",
+            "Include" => "包含",
+            "Exclude" => "排除",
             "Confirm install" => "确认安装",
             "Confirm update" => "确认更新",
             "Confirm uninstall" => "确认卸载",
@@ -35,8 +37,6 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Clear cache" => "清除缓存",
             "Up" => "上移",
             "Down" => "下移",
-            "Exclude" => "排除",
-            "Include" => "包含",
             "Show" => "显示",
             "Hide" => "隐藏",
             "Advanced mode — show package ids, providers and exact identity" => {
