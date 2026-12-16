@@ -16,6 +16,7 @@ use arca_core::{
     ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey, UpdateInteractions,
     UpdateTarget, select,
 };
+
 use arca_runtime::{AuditRecord, PassPaths};
 use arca_service::{JobOutcome, OperationService};
 
@@ -1487,6 +1488,113 @@ impl Shell {
         }
         self.settings_note = Some(self.t("Offline cache cleared.").to_owned());
         cx.notify();
+    }
+
+    /// Builds the redacted diagnostics report for the current window state.
+    ///
+    /// Only counts, states and warnings are collected; package-manager output,
+    /// command lines and environment values are never copied in, and
+    /// `DiagnosticsReport::redact` strips the user-profile segment from paths.
+    fn diagnostics_report(&self) -> DiagnosticsReport {
+        let mut report = DiagnosticsReport {
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            sources: Vec::new(),
+            metrics: Vec::new(),
+            jobs: Vec::new(),
+            notes: Vec::new(),
+        };
+        if let Health::Known(statuses) = &self.health {
+            for status in statuses {
+                let (state, version, detail) = match &status.health {
+                    ProviderHealth::Ready { version } => ("ready", version.clone(), None),
+                    ProviderHealth::Missing { guidance } => {
+                        ("missing", None, Some(guidance.clone()))
+                    }
+                    ProviderHealth::Broken { reason } => ("broken", None, Some(reason.clone())),
+                };
+                report.sources.push(SourceReport {
+                    provider: status.provider,
+                    state: state.to_owned(),
+                    version,
+                    detail,
+                });
+            }
+        }
+        if let Catalog::Ready { apps, .. } = &self.catalog {
+            report
+                .metrics
+                .push(("discover results".to_owned(), apps.len() as u64));
+        }
+        if let Library::Ready { instances, .. } = &self.library {
+            report
+                .metrics
+                .push(("installed".to_owned(), instances.len() as u64));
+        }
+        if let Updates::Ready(rows) = &self.updates {
+            report
+                .metrics
+                .push(("updates offered".to_owned(), rows.len() as u64));
+        }
+        if let Tasks::Ready(records) = &self.tasks {
+            report
+                .metrics
+                .push(("audit records".to_owned(), records.len() as u64));
+            report.jobs = records
+                .iter()
+                .map(|record| JobReport {
+                    kind: record.kind.clone().unwrap_or_else(|| "decision".to_owned()),
+                    target: format!("{}:{}:{}", record.provider, record.source, record.package),
+                    state: record.state.clone(),
+                })
+                .collect();
+        }
+        for warning in [
+            &self.mapping_warning,
+            &self.preference_warning,
+            &self.cache_warning,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            report.notes.push(warning.clone());
+        }
+        if let Some(store) = &self.preference_store {
+            report
+                .notes
+                .push(format!("preferences: {}", store.path().display()));
+        }
+        report.redact();
+        report
+    }
+
+    /// Copies the diagnostics report and reports the result in Settings.
+    fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let text = self.diagnostics_report().render();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.settings_note = Some(self.t("Diagnostics copied to the clipboard.").to_owned());
+        cx.notify();
+    }
+
+    /// Plans an update-all-eligible pass from the current observations.
+    ///
+    /// Returns `None` until both the inventory and the update list are known,
+    /// because a plan over half-observed state would be misleading.
+    fn update_plan(&self) -> Option<UpdatePlan> {
+        let Library::Ready { instances, .. } = &self.library else {
+            return None;
+        };
+        let Updates::Ready(rows) = &self.updates else {
+            return None;
+        };
+        let updates: Vec<AvailableUpdate> = rows.iter().map(|row| row.update.clone()).collect();
+        Some(update_plan::plan(
+            self.preferences.update_policy(),
+            instances,
+            &updates,
+            u32::from(clock::minute_of_day()),
+            &[],
+        ))
     }
 
     fn persist_cache(&self, cx: &mut Context<Self>) {
@@ -3505,6 +3613,33 @@ impl Shell {
                             .child(note.clone()),
                     );
                 }
+                panel = panel.child(
+                    div()
+                        .pt_4()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("Diagnostics")),
+                );
+                panel = panel.child(
+                    div()
+                        .max_w(px(640.))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(self.t("The copied report lists source health, jobs, counts and warnings. User-profile paths are redacted; it never includes command lines or tokens.")),
+                );
+                panel = panel.child(
+                    Button::new("copy-diagnostics")
+                        .small()
+                        .label(self.t("Copy diagnostics"))
+                        .on_click(cx.listener(
+                            |this: &mut Shell,
+                             _: &ClickEvent,
+                             _: &mut Window,
+                             cx: &mut Context<Shell>| {
+                                this.copy_diagnostics(cx);
+                            },
+                        )),
+                );
                 panel = panel.child(
                     div()
                         .max_w(px(640.))

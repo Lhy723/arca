@@ -28,6 +28,7 @@ const SEARCH_LIMIT: usize = 200;
 #[derive(Debug)]
 pub(crate) struct SourceStatus {
     pub(crate) label: &'static str,
+    pub(crate) provider: ProviderKind,
     pub(crate) health: ProviderHealth,
 }
 
@@ -207,14 +208,17 @@ pub(crate) fn probe() -> Vec<SourceStatus> {
     std::thread::scope(|scope| {
         let community = scope.spawn(|| SourceStatus {
             label: "WinGet",
+            provider: ProviderKind::Winget,
             health: health_of(WingetProvider::new(SystemCommandRunner)),
         });
         let store = scope.spawn(|| SourceStatus {
             label: "Store",
+            provider: ProviderKind::MsStore,
             health: health_of(WingetProvider::msstore(SystemCommandRunner)),
         });
         let scoop = scope.spawn(|| SourceStatus {
             label: "Scoop",
+            provider: ProviderKind::Scoop,
             health: match ScoopInstallation::discover() {
                 Some(installation) => {
                     health_of(ScoopProvider::new(SystemCommandRunner, installation))
@@ -263,6 +267,7 @@ fn health_of<P: PackageProvider>(provider: P) -> ProviderHealth {
 fn broken(reason: &str) -> SourceStatus {
     SourceStatus {
         label: "Source",
+        provider: ProviderKind::Winget,
         health: ProviderHealth::Broken {
             reason: reason.to_owned(),
         },

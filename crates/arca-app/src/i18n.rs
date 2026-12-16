@@ -380,6 +380,19 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "{days} d ago" => "{days} 天前",
             "No packages matched \"{query}\"." => "没有匹配“{query}”的软件包。",
             "dry run: the provider was not asked to update" => "演练：未要求提供程序执行更新",
+            "Diagnostics" => "诊断",
+            "The copied report lists source health, jobs, counts and warnings. User-profile paths are redacted; it never includes command lines or tokens." => {
+                "复制的报告包含来源健康、任务、计数和警告。用户配置路径已脱敏，不会包含命令行或令牌。"
+            }
+            "Copy diagnostics" => "复制诊断信息",
+            "Diagnostics copied to the clipboard." => "诊断信息已复制到剪贴板。",
+            "Update-all preview" => "全部更新预览",
+            "{selected} update(s) eligible, {skipped} skipped by policy." => {
+                "有 {selected} 个更新符合条件，{skipped} 个被策略跳过。"
+            }
+            "This is a preview only; each update still needs its own confirmation." => {
+                "这只是预览；每个更新仍需单独确认。"
+            }
             other => other,
         },
     }
