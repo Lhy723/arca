@@ -81,7 +81,7 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 
 ## Running the blocked checks
 
-`scripts/verify-readonly.ps1` runs every check that is allowed before the mutation gate (manager probes, inventories, scheduled-task query, headless dry pass, release artifacts, Sandbox state) and exits non-zero if any fails:
+`scripts/verify-readonly.ps1` runs every check that is allowed before the mutation gate (manager probes, inventories, the exact winget mutation flags and schtasks switches against the installed clients, scheduled-task query, headless dry pass, release artifacts, Sandbox state) and exits non-zero if any fails. On this host it reports 14 passing checks, including `winget install`/`upgrade`/`uninstall` accepting all 25 flags Arca passes and `schtasks` documenting the `/Create`, `/Query`, `/Delete` verbs with `/TN`, `/XML`, `/F`, `/RU`:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-readonly.ps1

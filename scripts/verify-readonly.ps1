@@ -94,6 +94,24 @@ try {
     $missing = $task.Code -ne 0
     Report 'scheduled task query' ($task.Code -eq 0 -or $missing) $(if ($missing) { "no Arca task registered (exit $($task.Code), expected before registration)" } else { 'an Arca task exists' })
 
+    # The scheduler layer builds these schtasks vectors
+    # (crates/arca-runtime/src/scheduler.rs); the switches must exist here.
+    $schtasksHelp = Get-CommandLine 'schtasks.exe' @('/?')
+    $verbs = @('/Create', '/Query', '/Delete')
+    $missingVerbs = @($verbs | Where-Object { $schtasksHelp.Text -notmatch [regex]::Escape($_) })
+    Report 'schtasks verbs' ($missingVerbs.Count -eq 0) $(
+        if ($missingVerbs.Count -eq 0) { "$($verbs.Count) verb(s) documented" } else { "missing: $($missingVerbs -join ', ')" }
+    )
+    $createHelp = Get-CommandLine 'schtasks.exe' @('/Create', '/?')
+    $queryHelp = Get-CommandLine 'schtasks.exe' @('/Query', '/?')
+    $switches = @('/TN', '/XML', '/F', '/RU')
+    $missing = @($switches | Where-Object {
+            ($createHelp.Text + $queryHelp.Text) -notmatch [regex]::Escape($_)
+        })
+    Report 'schtasks switches' ($missing.Count -eq 0) $(
+        if ($missing.Count -eq 0) { "$($switches.Count) switch(es) documented" } else { "missing: $($missing -join ', ')" }
+    )
+
     $worker = Join-Path $RepoRoot 'target\debug\arca-worker.exe'
     if (Test-Path $worker) {
         $pass = Get-CommandLine $worker @('--dry-run')
@@ -109,6 +127,30 @@ try {
         }
     } else {
         Report 'headless dry pass' $false 'arca-worker.exe missing'
+    }
+
+    # Every flag Arca hands to winget must exist in the installed version: the
+    # mutation vectors are built from these names (crates/arca-providers/src/winget.rs).
+    if ($winget) {
+        $verbs = @{
+            'install' = @('--exact', '--source', '--id', '--version', '--scope',
+                          '--disable-interactivity', '--output-locale',
+                          '--accept-package-agreements', '--accept-source-agreements',
+                          '--silent', '--interactive')
+            'upgrade' = @('--exact', '--source', '--id', '--version',
+                          '--disable-interactivity', '--output-locale',
+                          '--accept-package-agreements', '--accept-source-agreements')
+            'uninstall' = @('--exact', '--source', '--id',
+                            '--disable-interactivity', '--output-locale',
+                            '--accept-source-agreements')
+        }
+        foreach ($verb in $verbs.Keys) {
+            $help = Get-CommandLine 'winget' @($verb, '--help')
+            $missing = @($verbs[$verb] | Where-Object { $help.Text -notmatch [regex]::Escape($_) })
+            Report "winget $verb flags" ($help.Code -eq 0 -and $missing.Count -eq 0) $(
+                if ($missing.Count -eq 0) { "$($verbs[$verb].Count) flag(s) accepted" } else { "missing: $($missing -join ', ')" }
+            )
+        }
     }
 
     $exe = Join-Path $RepoRoot 'target\release\arca-app.exe'
