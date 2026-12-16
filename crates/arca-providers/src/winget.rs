@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use arca_core::{
-    AvailableUpdate, CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership,
-    PackageId, PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth,
-    ProviderKind, ProviderResult, SourceId,
+    AvailableUpdate, CatalogApp, CatalogDetails, InstallScope, InstalledInstance, OperationKind,
+    Ownership, PackageId, PackageProvider, PackageRef, ProviderCapabilities, ProviderError,
+    ProviderHealth, ProviderKind, ProviderResult, SourceId,
 };
 
 use crate::runner::{CommandOutput, CommandRequest, CommandRunner};
@@ -162,23 +162,7 @@ impl<R: CommandRunner> WingetProvider<R> {
         timeout: Duration,
     ) -> ProviderResult<()> {
         let version = validate_version(version)?;
-        let mut args = vec![
-            subcommand.to_owned(),
-            "--source".to_owned(),
-            package.source.as_str().to_owned(),
-            "--id".to_owned(),
-            package.id.as_str().to_owned(),
-            "--exact".to_owned(),
-            "--disable-interactivity".to_owned(),
-        ];
-        if subcommand != "uninstall" {
-            args.push("--accept-package-agreements".to_owned());
-            args.push("--accept-source-agreements".to_owned());
-        }
-        if let Some(version) = &version {
-            args.push("--version".to_owned());
-            args.push(version.clone());
-        }
+        let args = mutation_arguments(subcommand, package, version.as_deref());
 
         let output = self.run(
             &CommandRequest::new(&self.program)
@@ -203,6 +187,49 @@ impl<R: CommandRunner> WingetProvider<R> {
             ),
         })
     }
+}
+
+/// The exact argument vector Arca passes for a mutation.
+///
+/// The user interface renders this preview from the same builder the provider
+/// executes, so the confirmation cannot drift from the real command.
+pub fn exact_arguments(
+    kind: OperationKind,
+    package: &PackageRef,
+    version: Option<&str>,
+) -> ProviderResult<Vec<String>> {
+    let subcommand = match kind {
+        OperationKind::Install => "install",
+        OperationKind::Update => "upgrade",
+        OperationKind::Uninstall => "uninstall",
+    };
+    let version = validate_version(version)?;
+    Ok(mutation_arguments(subcommand, package, version.as_deref()))
+}
+
+fn mutation_arguments(
+    subcommand: &str,
+    package: &PackageRef,
+    version: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        subcommand.to_owned(),
+        "--source".to_owned(),
+        package.source.as_str().to_owned(),
+        "--id".to_owned(),
+        package.id.as_str().to_owned(),
+        "--exact".to_owned(),
+        "--disable-interactivity".to_owned(),
+    ];
+    if subcommand != "uninstall" {
+        args.push("--accept-package-agreements".to_owned());
+        args.push("--accept-source-agreements".to_owned());
+    }
+    if let Some(version) = version {
+        args.push("--version".to_owned());
+        args.push(version.to_owned());
+    }
+    args
 }
 
 /// Versions are untrusted display data: reject empty or control characters
@@ -1071,6 +1098,19 @@ Bare Bare.App 1.0\r
         assert!(!args.iter().any(|arg| arg == "--accept-package-agreements"));
         assert!(!args.iter().any(|arg| arg == "--version"));
         assert_eq!(calls[0].timeout, UNINSTALL_TIMEOUT);
+    }
+
+    #[test]
+    fn the_preview_matches_the_arguments_that_run() {
+        let provider = WingetProvider::new(RecordingRunner::default());
+        provider.install(&git_ref(), Some("2.56.1.2")).unwrap();
+        let preview =
+            exact_arguments(OperationKind::Install, &git_ref(), Some("2.56.1.2")).unwrap();
+
+        let calls = provider.runner.calls.borrow();
+        assert_eq!(calls[0].args, preview);
+        assert_eq!(preview.first().map(String::as_str), Some("install"));
+        assert!(contains_pair(&preview, "--version", "2.56.1.2"));
     }
 
     #[test]

@@ -2048,6 +2048,21 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
+                        .child(match arca_providers::winget::exact_arguments(
+                            request.kind,
+                            &request.target,
+                            request.version.as_deref(),
+                        ) {
+                            Ok(args) => format!("$ winget {}", args.join(" ")),
+                            Err(_) => String::from(
+                                "The exact winget command could not be built for this request.",
+                            ),
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
                         .child(
                             self.t("Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply."),
                         ),
