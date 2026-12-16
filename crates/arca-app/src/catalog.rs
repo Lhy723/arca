@@ -1,47 +1,202 @@
 //! Catalog search execution and list geometry for the shell.
 //!
-//! Provider calls block on a subprocess, so the shell runs them on the
+//! Provider calls block on subprocesses, so the shell runs them on the
 //! background executor and applies results on the UI thread. This module holds
-//! no GPUI state; it only builds requests and translates outcomes.
+//! no GPUI state; it only builds requests, runs read-only source queries and
+//! translates outcomes. No mutation is ever issued from here.
 
 use std::rc::Rc;
 
-use arca_core::{CatalogApp, PackageProvider, ProviderError, ProviderHealth, ProviderResult};
-use arca_providers::{SystemCommandRunner, WingetProvider};
+use arca_core::{
+    CatalogApp, CatalogDetails, InstalledInstance, PackageProvider, PackageRef, ProviderError,
+    ProviderHealth, ProviderKind, ProviderResult,
+};
+use arca_providers::{ScoopInstallation, ScoopProvider, SystemCommandRunner, WingetProvider};
 use gpui_kit::{Pixels, Size, px, size};
+
+use crate::sources::Source;
 
 /// Fixed row height for catalog results.
 pub(crate) const ROW_HEIGHT: f32 = 56.0;
 
-/// Cap on results requested from the source.
+/// Cap on results requested from each source.
 const SEARCH_LIMIT: usize = 200;
+
+/// One source's last observed health, for the status line.
+#[derive(Debug)]
+pub(crate) struct SourceStatus {
+    pub(crate) label: &'static str,
+    pub(crate) health: ProviderHealth,
+}
+
+/// A source that failed while the other sources still answered.
+#[derive(Debug)]
+pub(crate) struct SourceFailure {
+    pub(crate) label: &'static str,
+    pub(crate) message: String,
+}
 
 /// A completed search, tagged with the query it answered.
 #[derive(Debug)]
 pub(crate) struct SearchOutcome {
     pub(crate) query: String,
-    pub(crate) result: Result<Vec<CatalogApp>, ProviderError>,
+    pub(crate) apps: Vec<CatalogApp>,
+    pub(crate) failures: Vec<SourceFailure>,
+}
+
+/// A details request tagged with the package it was made for.
+#[derive(Debug)]
+pub(crate) struct DetailsOutcome {
+    pub(crate) result: ProviderResult<CatalogDetails>,
+}
+
+/// Loads source-provided details for exactly one offering.
+pub(crate) fn details(package: PackageRef) -> DetailsOutcome {
+    let result = Source::for_kind(package.provider).and_then(|source| source.details(&package));
+    DetailsOutcome { result }
+}
+
+/// Reads the WinGet-attributed installed inventory for the library view.
+pub(crate) fn installed() -> ProviderResult<Vec<InstalledInstance>> {
+    Source::for_kind(ProviderKind::Winget)?.installed()
 }
 
 pub(crate) fn item_sizes(count: usize) -> Rc<Vec<Size<Pixels>>> {
     Rc::new(vec![size(px(0.), px(ROW_HEIGHT)); count])
 }
 
-/// Runs one blocking search against the WinGet community source.
+/// Searches every configured read-only source concurrently.
 pub(crate) fn search(query: String) -> SearchOutcome {
-    let provider = WingetProvider::new(SystemCommandRunner);
-    let result = provider.search(&query, SEARCH_LIMIT);
-    SearchOutcome { query, result }
+    let (community, store, scoop) = std::thread::scope(|scope| {
+        let community =
+            scope.spawn(|| WingetProvider::new(SystemCommandRunner).search(&query, SEARCH_LIMIT));
+        let store = scope
+            .spawn(|| WingetProvider::msstore(SystemCommandRunner).search(&query, SEARCH_LIMIT));
+        let scoop = scope.spawn(|| {
+            ScoopInstallation::discover().map(|installation| {
+                ScoopProvider::new(SystemCommandRunner, installation).search(&query, SEARCH_LIMIT)
+            })
+        });
+        (
+            join(community, "WinGet"),
+            join(store, "Store"),
+            join_scoop(scoop),
+        )
+    });
+
+    let mut apps = Vec::new();
+    let mut failures = Vec::new();
+    for (label, result) in [("WinGet", community), ("Store", store)] {
+        match result {
+            Ok(found) => push_unique(&mut apps, found),
+            Err(error) => failures.push(SourceFailure {
+                label,
+                message: error.to_string(),
+            }),
+        }
+    }
+    match scoop {
+        Some(Ok(found)) => push_unique(&mut apps, found),
+        Some(Err(error)) => failures.push(SourceFailure {
+            label: "Scoop",
+            message: error.to_string(),
+        }),
+        None => {}
+    }
+
+    SearchOutcome {
+        query,
+        apps,
+        failures,
+    }
 }
 
-/// Probes the source CLI without touching installed software.
-pub(crate) fn probe() -> ProviderResult<ProviderHealth> {
-    WingetProvider::new(SystemCommandRunner).health()
+fn push_unique(apps: &mut Vec<CatalogApp>, incoming: Vec<CatalogApp>) {
+    for app in incoming {
+        if !apps.iter().any(|held| held.refs() == app.refs()) {
+            apps.push(app);
+        }
+    }
+}
+
+fn join(
+    handle: std::thread::ScopedJoinHandle<'_, ProviderResult<Vec<CatalogApp>>>,
+    label: &str,
+) -> ProviderResult<Vec<CatalogApp>> {
+    handle.join().unwrap_or_else(|_| {
+        Err(ProviderError::Unavailable {
+            reason: format!("{label} search stopped unexpectedly"),
+        })
+    })
+}
+
+fn join_scoop(
+    handle: std::thread::ScopedJoinHandle<'_, Option<ProviderResult<Vec<CatalogApp>>>>,
+) -> Option<ProviderResult<Vec<CatalogApp>>> {
+    handle.join().unwrap_or_else(|_| {
+        Some(Err(ProviderError::Unavailable {
+            reason: "Scoop search stopped unexpectedly".to_owned(),
+        }))
+    })
+}
+
+/// Probes each source CLI without touching installed software.
+pub(crate) fn probe() -> Vec<SourceStatus> {
+    std::thread::scope(|scope| {
+        let community = scope.spawn(|| SourceStatus {
+            label: "WinGet",
+            health: health_of(WingetProvider::new(SystemCommandRunner)),
+        });
+        let store = scope.spawn(|| SourceStatus {
+            label: "Store",
+            health: health_of(WingetProvider::msstore(SystemCommandRunner)),
+        });
+        let scoop = scope.spawn(|| SourceStatus {
+            label: "Scoop",
+            health: match ScoopInstallation::discover() {
+                Some(installation) => {
+                    health_of(ScoopProvider::new(SystemCommandRunner, installation))
+                }
+                None => ProviderHealth::Missing {
+                    guidance: "Install Scoop to include its bucket packages.".to_owned(),
+                },
+            },
+        });
+        vec![
+            community
+                .join()
+                .unwrap_or_else(|_| broken("WinGet probe stopped unexpectedly")),
+            store
+                .join()
+                .unwrap_or_else(|_| broken("Store probe stopped unexpectedly")),
+            scoop
+                .join()
+                .unwrap_or_else(|_| broken("Scoop probe stopped unexpectedly")),
+        ]
+    })
+}
+
+fn health_of<P: PackageProvider>(provider: P) -> ProviderHealth {
+    provider
+        .health()
+        .unwrap_or_else(|error| ProviderHealth::Broken {
+            reason: error.to_string(),
+        })
+}
+
+fn broken(reason: &str) -> SourceStatus {
+    SourceStatus {
+        label: "Source",
+        health: ProviderHealth::Broken {
+            reason: reason.to_owned(),
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arca_core::{PackageId, PackageRef, ProviderKind, SourceId};
 
     #[test]
     fn row_geometry_matches_the_requested_count() {
@@ -49,5 +204,20 @@ mod tests {
         assert_eq!(sizes.len(), 3);
         assert_eq!(sizes[0].height, px(ROW_HEIGHT));
         assert_eq!(sizes[0].width, px(0.));
+    }
+
+    #[test]
+    fn identical_offerings_are_shown_once() {
+        let package = PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget").unwrap(),
+            PackageId::new("Git.Git").unwrap(),
+        );
+        let first = CatalogApp::new("Git", vec![package.clone()]).unwrap();
+        let second = CatalogApp::new("Git", vec![package]).unwrap();
+        let mut apps = Vec::new();
+        push_unique(&mut apps, vec![first]);
+        push_unique(&mut apps, vec![second]);
+        assert_eq!(apps.len(), 1);
     }
 }

@@ -8,7 +8,11 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use arca_core::{CatalogApp, ProviderHealth};
+use arca_core::{
+    CatalogApp, CatalogDetails, Consent, InstallScope, InstalledInstance, OperationKind,
+    OperationRequest, Ownership, PackageRef, ProviderCapabilities, ProviderHealth,
+};
+use arca_service::{JobOutcome, OperationService};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -25,6 +29,7 @@ use gpui_kit::*;
 
 use crate::catalog;
 use crate::material::Material;
+use crate::sources::Source;
 
 /// Top-level navigation destinations of the shell.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,8 +69,7 @@ fn nav_item(section: Section, active: bool, cx: &mut Context<Shell>) -> SidebarM
         .active(active)
         .on_click(cx.listener(
             move |this: &mut Shell, _: &ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
-                this.section = section;
-                cx.notify();
+                this.open_section(section, cx);
             },
         ))
 }
@@ -79,6 +83,7 @@ enum Catalog {
     Ready {
         query: String,
         apps: Vec<CatalogApp>,
+        failures: Vec<catalog::SourceFailure>,
     },
     Failed {
         query: String,
@@ -89,7 +94,44 @@ enum Catalog {
 /// Source health, as last observed off the UI thread.
 enum Health {
     Probing,
-    Known(ProviderHealth),
+    Known(Vec<catalog::SourceStatus>),
+}
+
+/// The selected offering's detail pane.
+enum Detail {
+    Closed,
+    Loading {
+        package: PackageRef,
+    },
+    Ready {
+        details: CatalogDetails,
+        capabilities: ProviderCapabilities,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// A consequential action waiting for, running, or settling.
+enum Action {
+    None,
+    Confirming {
+        request: OperationRequest,
+        offered_version: Option<String>,
+    },
+    Running {
+        request: OperationRequest,
+    },
+    Finished {
+        outcome: Result<JobOutcome, String>,
+    },
+}
+
+/// Read-only installed inventory for the library section.
+enum Library {
+    Idle,
+    Loading,
+    Ready(Vec<InstalledInstance>),
     Failed(String),
 }
 
@@ -102,8 +144,13 @@ pub(crate) struct Shell {
     _search_subscription: Subscription,
     catalog: Catalog,
     health: Health,
+    detail: Detail,
+    action: Action,
+    library: Library,
     /// Incremented per submitted search; completions for older queries are dropped.
     generation: u64,
+    /// Incremented per opened detail; stale details never replace a newer one.
+    detail_generation: u64,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     list_scroll: VirtualListScrollHandle,
 }
@@ -112,7 +159,7 @@ impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search WinGet community packages, then press Enter")
+                .placeholder("Search WinGet, Microsoft Store and Scoop, then press Enter")
         });
         let subscription = cx.subscribe(
             &search,
@@ -135,7 +182,11 @@ impl Shell {
             _search_subscription: subscription,
             catalog: Catalog::Idle,
             health: Health::Probing,
+            detail: Detail::Closed,
+            action: Action::None,
+            library: Library::Idle,
             generation: 0,
+            detail_generation: 0,
             item_sizes: catalog::item_sizes(0),
             list_scroll: VirtualListScrollHandle::new(),
         };
@@ -149,10 +200,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let health = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
-                shell.health = match health {
-                    Ok(health) => Health::Known(health),
-                    Err(error) => Health::Failed(error.to_string()),
-                };
+                shell.health = Health::Known(health);
                 cx.notify();
             });
         })
@@ -182,19 +230,165 @@ impl Shell {
                 if shell.generation != generation {
                     return;
                 }
-                shell.catalog = match outcome.result {
-                    Ok(apps) => {
-                        shell.item_sizes = catalog::item_sizes(apps.len());
-                        shell.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        Catalog::Ready {
-                            query: outcome.query,
-                            apps,
+                if outcome.apps.is_empty() && !outcome.failures.is_empty() {
+                    shell.catalog = Catalog::Failed {
+                        query: outcome.query,
+                        message: outcome
+                            .failures
+                            .iter()
+                            .map(|failure| format!("{}: {}", failure.label, failure.message))
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    };
+                } else {
+                    shell.item_sizes = catalog::item_sizes(outcome.apps.len());
+                    shell.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    shell.catalog = Catalog::Ready {
+                        query: outcome.query,
+                        apps: outcome.apps,
+                        failures: outcome.failures,
+                    };
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section == section {
+            return;
+        }
+        self.section = section;
+        if section != Section::Discover {
+            self.close_details(cx);
+        }
+        if section == Section::Library && matches!(self.library, Library::Idle) {
+            self.load_library(cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the detail pane for one result row and loads its source details.
+    fn open_details(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Catalog::Ready { apps, .. } = &self.catalog else {
+            return;
+        };
+        let Some(package) = apps.get(index).and_then(|app| app.refs().first()).cloned() else {
+            return;
+        };
+
+        self.detail_generation += 1;
+        let generation = self.detail_generation;
+        self.detail = Detail::Loading {
+            package: package.clone(),
+        };
+        self.action = Action::None;
+        cx.notify();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { catalog::details(package) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if shell.detail_generation != generation {
+                    return;
+                }
+                shell.detail = match outcome.result {
+                    Ok(details) => {
+                        let capabilities = Source::capabilities_for(details.package.provider);
+                        Detail::Ready {
+                            details,
+                            capabilities,
                         }
                     }
-                    Err(error) => Catalog::Failed {
-                        query: outcome.query,
+                    Err(error) => Detail::Failed {
                         message: error.to_string(),
                     },
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_details(&mut self, cx: &mut Context<Self>) {
+        self.detail_generation += 1;
+        self.detail = Detail::Closed;
+        self.action = Action::None;
+        cx.notify();
+    }
+
+    /// Shows the exact request and its consequences before anything runs.
+    fn start_install(&mut self, cx: &mut Context<Self>) {
+        let Detail::Ready { details, .. } = &self.detail else {
+            return;
+        };
+        self.action = Action::Confirming {
+            request: OperationRequest {
+                kind: OperationKind::Install,
+                target: details.package.clone(),
+                version: None,
+                scope: arca_core::InstallScope::Unknown,
+            },
+            offered_version: details.version.clone(),
+        };
+        cx.notify();
+    }
+
+    fn cancel_action(&mut self, cx: &mut Context<Self>) {
+        self.action = Action::None;
+        cx.notify();
+    }
+
+    /// Executes exactly one consented install off the UI thread.
+    fn confirm_install(&mut self, cx: &mut Context<Self>) {
+        let Action::Confirming { request, .. } = &self.action else {
+            return;
+        };
+        let request = request.clone();
+        self.action = Action::Running {
+            request: request.clone(),
+        };
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            let provider =
+                Source::for_kind(request.target.provider).map_err(|error| error.to_string())?;
+            let consent = Consent::grant(&request);
+            OperationService::new(provider)
+                .execute(&request, &consent)
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.action = Action::Finished { outcome };
+                shell.library = Library::Idle;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn dismiss_action(&mut self, cx: &mut Context<Self>) {
+        self.action = Action::None;
+        cx.notify();
+    }
+
+    fn load_library(&mut self, cx: &mut Context<Self>) {
+        self.library = Library::Loading;
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async { catalog::installed() });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.library = match outcome {
+                    Ok(instances) => Library::Ready(instances),
+                    Err(error) => Library::Failed(error.to_string()),
                 };
                 cx.notify();
             });
@@ -333,7 +527,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("WinGet community source · installs not exposed yet"),
+                        .child("Read-only sources · installs not exposed yet"),
                 )
         });
 
@@ -351,30 +545,69 @@ impl Shell {
 
     fn status_line(&self) -> String {
         let source = match &self.health {
-            Health::Probing => "checking winget…".to_owned(),
-            Health::Known(ProviderHealth::Ready {
-                version: Some(version),
-            }) => {
-                format!("winget {version} · read-only community source")
-            }
-            Health::Known(ProviderHealth::Ready { version: None }) => {
-                "winget ready · read-only community source".to_owned()
-            }
-            Health::Known(ProviderHealth::Missing { guidance }) => guidance.clone(),
-            Health::Known(ProviderHealth::Broken { reason }) => {
-                format!("winget is not usable: {reason}")
-            }
-            Health::Failed(error) => format!("winget probe failed: {error}"),
+            Health::Probing => "checking sources…".to_owned(),
+            Health::Known(statuses) => statuses
+                .iter()
+                .map(|status| match &status.health {
+                    ProviderHealth::Ready {
+                        version: Some(version),
+                    } => format!("{} {version}", status.label),
+                    ProviderHealth::Ready { version: None } => status.label.to_owned(),
+                    ProviderHealth::Missing { .. } => format!("{} unavailable", status.label),
+                    ProviderHealth::Broken { .. } => format!("{} broken", status.label),
+                })
+                .collect::<Vec<_>>()
+                .join(" · "),
         };
-        let catalog = match &self.catalog {
-            Catalog::Idle => "Type a package name and press Enter.".to_owned(),
-            Catalog::Loading { query } => format!("Searching \"{query}\"…"),
-            Catalog::Ready { query, apps } => format!("{} results for \"{query}\"", apps.len()),
-            Catalog::Failed { query, message } => {
-                format!("Search for \"{query}\" failed: {message}")
-            }
+        let body = match self.section {
+            Section::Discover => match &self.catalog {
+                Catalog::Idle => "Type a package name and press Enter.".to_owned(),
+                Catalog::Loading { query } => format!("Searching \"{query}\"…"),
+                Catalog::Ready {
+                    query,
+                    apps,
+                    failures,
+                } => {
+                    let unavailable = if failures.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {} source(s) failed", failures.len())
+                    };
+                    format!("{} results for \"{query}\"{unavailable}", apps.len())
+                }
+                Catalog::Failed { query, message } => {
+                    format!("Search for \"{query}\" failed: {message}")
+                }
+            },
+            Section::Library => match &self.library {
+                Library::Idle | Library::Loading => "Reading installed software…".to_owned(),
+                Library::Ready(instances) => {
+                    format!("{} WinGet-attributed installations", instances.len())
+                }
+                Library::Failed(message) => format!("Inventory failed: {message}"),
+            },
+            Section::Updates => "Update checking is not implemented yet.".to_owned(),
+            Section::Tasks => match &self.action {
+                Action::None => "No operations have run in this session.".to_owned(),
+                Action::Confirming { request, .. } => {
+                    format!("Waiting for confirmation: {}", request.target.id)
+                }
+                Action::Running { request } => {
+                    format!("Running {} on {}", request.kind.as_str(), request.target.id)
+                }
+                Action::Finished { outcome } => match outcome {
+                    Ok(job) => format!(
+                        "{} {}: {}",
+                        job.request.kind.as_str(),
+                        job.request.target.id,
+                        job.state.as_str()
+                    ),
+                    Err(message) => format!("Operation did not run: {message}"),
+                },
+            },
+            Section::Settings => "Settings are not implemented yet.".to_owned(),
         };
-        format!("{source} · {catalog}")
+        format!("{source} · {body}")
     }
 
     fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -453,7 +686,12 @@ impl Shell {
             )
     }
 
-    fn row_element(app: &CatalogApp, theme: &Theme) -> impl IntoElement + use<> {
+    fn row_element(
+        app: &CatalogApp,
+        index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let package = &app.refs()[0];
         let version = app.version().unwrap_or("version unknown");
         h_flex()
@@ -462,8 +700,16 @@ impl Shell {
             .px(px(24.))
             .gap_3()
             .items_center()
+            .cursor_pointer()
             .border_b_1()
             .border_color(theme.border.opacity(0.6))
+            .hover(|style| style.bg(theme.secondary.opacity(0.35)))
+            .id(format!("catalog-row-{index}"))
+            .on_click(cx.listener(
+                move |this: &mut Shell, _: &ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
+                    this.open_details(index, cx);
+                },
+            ))
             .child(
                 Icon::new(IconName::Package)
                     .text_color(theme.muted_foreground)
@@ -487,7 +733,421 @@ impl Shell {
             )
     }
 
+    fn render_library(&self, theme: &Theme) -> AnyElement {
+        match &self.library {
+            Library::Idle | Library::Loading => {
+                empty_pane(theme, "Reading installed software from WinGet…")
+            }
+            Library::Failed(message) => empty_pane(
+                theme,
+                format!("Could not read installed software: {message}"),
+            ),
+            Library::Ready(instances) if instances.is_empty() => empty_pane(
+                theme,
+                "WinGet did not report any installations it attributes to its community source.",
+            ),
+            Library::Ready(instances) => v_flex()
+                .id("library-list")
+                .size_full()
+                .overflow_y_scroll()
+                .children(instances.iter().map(|instance| {
+                    let ownership = match instance.ownership {
+                        Ownership::Observed { provider } => {
+                            format!("observed by {provider}")
+                        }
+                        Ownership::Unknown => "ownership unknown".to_owned(),
+                    };
+                    let scope = match instance.scope {
+                        InstallScope::User => "user scope",
+                        InstallScope::Machine => "machine scope",
+                        InstallScope::Unknown => "scope unknown",
+                    };
+                    h_flex()
+                        .w_full()
+                        .h(px(catalog::ROW_HEIGHT))
+                        .px(px(24.))
+                        .gap_3()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(theme.border.opacity(0.6))
+                        .child(
+                            Icon::new(IconName::Package)
+                                .text_color(theme.muted_foreground)
+                                .small(),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(instance.package.id.as_str().to_owned()),
+                                )
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                    format!(
+                                        "{} · {} · {scope} · {ownership}",
+                                        instance.installed_version, instance.package.source
+                                    ),
+                                )),
+                        )
+                }))
+                .into_any_element(),
+        }
+    }
+
+    fn render_tasks(&self, theme: &Theme) -> AnyElement {
+        match &self.action {
+            Action::None => empty_pane(
+                theme,
+                "No operation has run in this session. Installs start from a result's detail pane after explicit confirmation.",
+            ),
+            Action::Confirming { request, .. } => empty_pane(
+                theme,
+                format!(
+                    "Waiting for confirmation: {} {}.",
+                    request.kind.as_str(),
+                    request.target.id
+                ),
+            ),
+            Action::Running { request } => empty_pane(
+                theme,
+                format!(
+                    "Running {} on {}. WinGet cannot report reliable progress.",
+                    request.kind.as_str(),
+                    request.target.id
+                ),
+            ),
+            Action::Finished { outcome: Ok(job) } => empty_pane(
+                theme,
+                format!(
+                    "{} {}: {}{}",
+                    job.request.kind.as_str(),
+                    job.request.target.id,
+                    job.state.as_str(),
+                    job.message
+                        .as_ref()
+                        .map(|message| format!(" · {message}"))
+                        .unwrap_or_default()
+                ),
+            ),
+            Action::Finished {
+                outcome: Err(error),
+            } => empty_pane(theme, format!("The operation did not run: {error}")),
+        }
+    }
+
+    fn render_detail(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let body = match &self.detail {
+            Detail::Closed => return div().into_any_element(),
+            Detail::Loading { package } => v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(package.id.as_str().to_owned()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("Loading source details…"),
+                )
+                .into_any_element(),
+            Detail::Failed { message } => v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child("Details are unavailable."),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(message.clone()),
+                )
+                .into_any_element(),
+            Detail::Ready {
+                details,
+                capabilities,
+            } => {
+                let mut content = v_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(details.name.clone()),
+                    )
+                    .child(meta_line(
+                        theme,
+                        "Source",
+                        details.package.source.to_string(),
+                    ))
+                    .child(meta_line(
+                        theme,
+                        "Package id",
+                        details.package.id.as_str().to_owned(),
+                    ))
+                    .child(meta_line(
+                        theme,
+                        "Version",
+                        details
+                            .version
+                            .clone()
+                            .unwrap_or_else(|| "not reported by the source".to_owned()),
+                    ));
+
+                if let Some(publisher) = &details.publisher {
+                    content = content.child(meta_line(theme, "Publisher", publisher.clone()));
+                }
+                if let Some(license) = &details.license {
+                    content = content.child(meta_line(theme, "License", license.clone()));
+                }
+                if let Some(homepage) = &details.homepage {
+                    content = content.child(meta_line(theme, "Homepage", homepage.clone()));
+                }
+                if let Some(description) = &details.description {
+                    content = content.child(meta_line(theme, "Description", description.clone()));
+                }
+
+                content
+                    .child(self.render_detail_action(theme, capabilities, details, cx))
+                    .into_any_element()
+            }
+        };
+
+        v_flex()
+            .id("detail-panel")
+            .w(px(380.))
+            .h_full()
+            .flex_shrink_0()
+            .gap_3()
+            .p(px(20.))
+            .overflow_y_scroll()
+            .border_l_1()
+            .border_color(theme.border.opacity(0.7))
+            .bg(theme.sidebar.opacity(0.45))
+            .child(
+                h_flex().w_full().justify_end().child(
+                    Button::new("close-detail")
+                        .ghost()
+                        .small()
+                        .label("Close")
+                        .on_click(cx.listener(
+                            |this: &mut Shell,
+                             _: &ClickEvent,
+                             _: &mut Window,
+                             cx: &mut Context<Shell>| {
+                                this.close_details(cx);
+                            },
+                        )),
+                ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// Consent and job state for the selected offering.
+    ///
+    /// A mutation is only reachable through an explicit confirmation of the
+    /// exact source-qualified identity shown above it.
+    fn render_detail_action(
+        &self,
+        theme: &Theme,
+        capabilities: &ProviderCapabilities,
+        details: &CatalogDetails,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match &self.action {
+            Action::None => {
+                if capabilities.install {
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("start-install")
+                                .primary()
+                                .label("Install…")
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.start_install(cx);
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "Runs winget install for {} in {}. You will see the exact command and agreements first.",
+                                    details.package.id, details.package.source
+                                )),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("This source is read-only in this build; no install action is offered.")
+                        .into_any_element()
+                }
+            }
+            Action::Confirming {
+                request,
+                offered_version,
+            } => v_flex()
+                .gap_2()
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.secondary.opacity(0.4))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("Install {}?", request.target.id)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "Source {} · {}",
+                            request.target.source,
+                            offered_version
+                                .as_deref()
+                                .map(|version| format!("offers {version}"))
+                                .unwrap_or_else(|| "version not reported".to_owned())
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            "Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply.",
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("confirm-install")
+                                .primary()
+                                .small()
+                                .label("Confirm install")
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.confirm_install(cx);
+                                    },
+                                )),
+                        )
+                        .child(
+                            Button::new("cancel-install")
+                                .ghost()
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.cancel_action(cx);
+                                    },
+                                )),
+                        ),
+                )
+                .into_any_element(),
+            Action::Running { request } => v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("Installing {}…", request.target.id)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("WinGet does not report reliable progress here; the result is reconciled against installed state when it finishes."),
+                )
+                .into_any_element(),
+            Action::Finished { outcome } => {
+                let (title, message) = match outcome {
+                    Ok(job) => (
+                        match job.state {
+                            arca_core::JobState::Succeeded => "Operation succeeded",
+                            arca_core::JobState::Failed => "Operation failed",
+                            arca_core::JobState::Canceled => "Operation canceled",
+                            _ => "Operation finished",
+                        },
+                        job.message.clone().unwrap_or_default(),
+                    ),
+                    Err(error) => ("Operation did not run", error.clone()),
+                };
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(message),
+                    )
+                    .child(
+                        Button::new("dismiss-action")
+                            .ghost()
+                            .small()
+                            .label("Done")
+                            .on_click(cx.listener(
+                                |this: &mut Shell,
+                                 _: &ClickEvent,
+                                 _: &mut Window,
+                                 cx: &mut Context<Shell>| {
+                                    this.dismiss_action(cx);
+                                },
+                            )),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
     fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        match self.section {
+            Section::Library => return self.render_library(theme),
+            Section::Updates => {
+                return empty_pane(
+                    theme,
+                    "Update checks and available versions arrive with the update milestone.",
+                );
+            }
+            Section::Tasks => return self.render_tasks(theme),
+            Section::Settings => {
+                return empty_pane(
+                    theme,
+                    "Source priority, trust and automatic-update policy settings arrive with the settings milestone.",
+                );
+            }
+            Section::Discover => {}
+        }
+
         match &self.catalog {
             Catalog::Ready { apps, .. } if !apps.is_empty() => {
                 let item_sizes = self.item_sizes.clone();
@@ -502,9 +1162,11 @@ impl Shell {
                         let Catalog::Ready { apps, .. } = &this.catalog else {
                             return Vec::new();
                         };
+                        let theme = cx.theme().clone();
                         range
                             .map(|index| {
-                                Shell::row_element(&apps[index], cx.theme()).into_any_element()
+                                Shell::row_element(&apps[index], index, &theme, cx)
+                                    .into_any_element()
                             })
                             .collect::<Vec<AnyElement>>()
                     },
@@ -519,10 +1181,25 @@ impl Shell {
             Catalog::Failed { message, .. } => empty_pane(theme, message.clone()),
             Catalog::Idle => empty_pane(
                 theme,
-                "Search the WinGet community source. Results come from winget; nothing is installed.",
+                "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed.",
             ),
         }
     }
+}
+
+/// A labelled detail field: muted caption above its value.
+fn meta_line(theme: &Theme, label: &'static str, value: String) -> AnyElement {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(label),
+        )
+        .child(div().text_sm().child(value))
+        .into_any_element()
 }
 
 /// A muted, centered message for an empty or pending pane.
@@ -564,11 +1241,15 @@ impl Render for Shell {
             )
             .child(div().flex_1().min_h_0().w_full().child(list));
 
+        let detail = self.render_detail(&theme, cx);
+        let has_detail = !matches!(self.detail, Detail::Closed);
+
         h_flex()
             .id("shell-root")
             .size_full()
             .text_color(theme.foreground)
             .child(sidebar)
             .child(main)
+            .when(has_detail, |row| row.child(detail))
     }
 }

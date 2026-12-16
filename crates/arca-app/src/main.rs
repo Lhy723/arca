@@ -4,6 +4,7 @@ mod assets;
 mod catalog;
 mod material;
 mod shell;
+mod sources;
 
 use gpui_kit::*;
 

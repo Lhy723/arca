@@ -3,12 +3,15 @@
 //! This crate carries no GPUI, shell, filesystem or Windows imports. Providers,
 //! the application layer and tests depend on it; it never depends on them.
 
+mod grouping;
 mod job;
 mod package;
 mod provider;
+mod source_policy;
 
 pub mod fake;
 
+pub use grouping::{CanonicalKey, IdentityRegistry, MappingError};
 pub use job::{Consent, JobState, OperationKind, OperationRequest};
 pub use package::{
     Architecture, CatalogApp, CatalogDetails, IdentityError, InstallScope, InstalledInstance,
@@ -17,3 +20,4 @@ pub use package::{
 pub use provider::{
     PackageProvider, ProviderCapabilities, ProviderError, ProviderHealth, ProviderResult,
 };
+pub use source_policy::{ChoiceReason, Selection, SourceKey, select};

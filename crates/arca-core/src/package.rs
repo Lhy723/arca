@@ -206,6 +206,15 @@ impl CatalogApp {
     pub fn refs(&self) -> &[PackageRef] {
         &self.refs
     }
+
+    pub fn with_display_name(mut self, display_name: impl Into<String>) -> Self {
+        self.display_name = display_name.into();
+        self
+    }
+
+    pub fn push_ref(&mut self, package: PackageRef) {
+        self.refs.push(package);
+    }
 }
 
 /// Source-provided details for one exact package reference.

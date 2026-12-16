@@ -290,6 +290,7 @@ version = "0.0.0"
 dependencies = [
  "arca-core",
  "arca-providers",
+ "arca-service",
  "gpui-kit",
 ]
 

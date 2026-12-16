@@ -11,6 +11,7 @@ publish.workspace = true
 gpui-kit.workspace = true
 arca-core = { path = "../arca-core" }
 arca-providers = { path = "../arca-providers" }
+arca-service = { path = "../arca-service" }
 
 [lints]
 workspace = true
