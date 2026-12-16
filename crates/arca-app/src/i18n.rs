@@ -26,6 +26,10 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Choose" => "选择",
             "Install…" => "安装…",
             "Confirm install" => "确认安装",
+            "Confirm update" => "确认更新",
+            "Confirm uninstall" => "确认卸载",
+            "Update now" => "立即更新",
+            "Uninstall…" => "卸载…",
             "Check again" => "重新检查",
             "Dry maintenance pass" => "维护演练",
             "Clear cache" => "清除缓存",
@@ -251,6 +255,11 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "not reported by the source" => "来源未报告",
             "follows the global priority" => "遵循全局优先级",
             "Install {id}?" => "安装 {id}？",
+            "Update {id}?" => "更新 {id}？",
+            "Uninstall {id}?" => "卸载 {id}？",
+            "Arca will remove this exact package from the device. The manager's own checks still apply." => {
+                "Arca 将从本设备移除这个确切的软件包，软件管理器自身的检查仍然有效。"
+            }
             "Source {source} · {offer}" => "来源 {source} · {offer}",
             "offers {version}" => "提供 {version}",
             "version not reported" => "版本未报告",

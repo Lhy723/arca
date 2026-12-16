@@ -560,20 +560,41 @@ impl Shell {
     }
 
     /// Shows the exact request and its consequences before anything runs.
+    fn start_operation(
+        &mut self,
+        kind: OperationKind,
+        package: &PackageRef,
+        version: Option<String>,
+        scope: InstallScope,
+        offered_version: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.action = Action::Confirming {
+            request: OperationRequest {
+                kind,
+                target: package.clone(),
+                version,
+                scope,
+            },
+            offered_version,
+        };
+        cx.notify();
+    }
+
     fn start_install(&mut self, cx: &mut Context<Self>) {
         let Detail::Ready { details, .. } = &self.detail else {
             return;
         };
-        self.action = Action::Confirming {
-            request: OperationRequest {
-                kind: OperationKind::Install,
-                target: details.package.clone(),
-                version: None,
-                scope: arca_core::InstallScope::Unknown,
-            },
-            offered_version: details.version.clone(),
-        };
-        cx.notify();
+        let package = details.package.clone();
+        let version = details.version.clone();
+        self.start_operation(
+            OperationKind::Install,
+            &package,
+            None,
+            InstallScope::Unknown,
+            version,
+            cx,
+        );
     }
 
     fn cancel_action(&mut self, cx: &mut Context<Self>) {
@@ -581,8 +602,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Executes exactly one consented install off the UI thread.
-    fn confirm_install(&mut self, cx: &mut Context<Self>) {
+    /// Executes exactly one consented operation off the UI thread.
+    fn confirm_action(&mut self, cx: &mut Context<Self>) {
         let Action::Confirming { request, .. } = &self.action else {
             return;
         };
@@ -1500,6 +1521,30 @@ impl Shell {
                         )
                         .child(div().flex_1())
                         .child({
+                            let package = instance.package.clone();
+                            let version = Some(instance.installed_version.clone());
+                            let scope = instance.scope;
+                            Button::new(format!("uninstall-{index}"))
+                                .ghost()
+                                .small()
+                                .label(self.t("Uninstall…"))
+                                .on_click(cx.listener(
+                                    move |this: &mut Shell,
+                                          _: &ClickEvent,
+                                          _: &mut Window,
+                                          cx: &mut Context<Shell>| {
+                                        this.start_operation(
+                                            OperationKind::Uninstall,
+                                            &package,
+                                            version.clone(),
+                                            scope,
+                                            version.clone(),
+                                            cx,
+                                        );
+                                    },
+                                ))
+                        })
+                        .child({
                             let target = UpdateTarget::of(instance);
                             let excluded = self.preferences.update_policy().is_excluded(&target);
                             Button::new(format!("exclude-{index}"))
@@ -1610,7 +1655,31 @@ impl Shell {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(decision),
-                    ),
+                    )
+                    .child({
+                        let package = update.instance.package.clone();
+                        let scope = update.instance.scope;
+                        let available = update.available_version.clone();
+                        Button::new(format!("update-{}", package.id.as_str()))
+                            .ghost()
+                            .small()
+                            .label(self.t("Update now"))
+                            .on_click(cx.listener(
+                                move |this: &mut Shell,
+                                      _: &ClickEvent,
+                                      _: &mut Window,
+                                      cx: &mut Context<Shell>| {
+                                    this.start_operation(
+                                        OperationKind::Update,
+                                        &package,
+                                        Some(available.clone()),
+                                        scope,
+                                        Some(available.clone()),
+                                        cx,
+                                    );
+                                },
+                            ))
+                    }),
             );
         }
         list.into_any_element()
@@ -1921,7 +1990,7 @@ impl Shell {
                 }
                 content
                     .child(preference_row)
-                    .child(self.render_detail_action(theme, capabilities, details, cx))
+                    .child(self.render_detail_action(theme, Some(capabilities), Some(details), cx))
                     .into_any_element()
             }
         };
@@ -1964,12 +2033,15 @@ impl Shell {
     fn render_detail_action(
         &self,
         theme: &Theme,
-        capabilities: &ProviderCapabilities,
-        details: &CatalogDetails,
+        capabilities: Option<&ProviderCapabilities>,
+        details: Option<&CatalogDetails>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match &self.action {
             Action::None => {
+                let (Some(capabilities), Some(details)) = (capabilities, details) else {
+                    return div().into_any_element();
+                };
                 if capabilities.install {
                     v_flex()
                         .gap_2()
@@ -2022,7 +2094,11 @@ impl Shell {
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .child(i18n::fill(
-                            self.t("Install {id}?"),
+                            self.t(match request.kind {
+                                OperationKind::Install => "Install {id}?",
+                                OperationKind::Update => "Update {id}?",
+                                OperationKind::Uninstall => "Uninstall {id}?",
+                            }),
                             &[("id", request.target.id.as_str())],
                         )),
                 )
@@ -2063,9 +2139,12 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(
-                            self.t("Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply."),
-                        ),
+                        .child(match request.kind {
+                            OperationKind::Uninstall => self
+                                .t("Arca will remove this exact package from the device. The manager's own checks still apply."),
+                            _ => self
+                                .t("Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply."),
+                        }),
                 )
                 .child(
                     h_flex()
@@ -2074,13 +2153,17 @@ impl Shell {
                             Button::new("confirm-install")
                                 .primary()
                                 .small()
-                                .label(self.t("Confirm install"))
+                                .label(self.t(match request.kind {
+                                    OperationKind::Install => "Confirm install",
+                                    OperationKind::Update => "Confirm update",
+                                    OperationKind::Uninstall => "Confirm uninstall",
+                                }))
                                 .on_click(cx.listener(
                                     |this: &mut Shell,
                                      _: &ClickEvent,
                                      _: &mut Window,
                                      cx: &mut Context<Shell>| {
-                                        this.confirm_install(cx);
+                                        this.confirm_action(cx);
                                     },
                                 )),
                         )
@@ -2106,7 +2189,13 @@ impl Shell {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(format!("Installing {}…", request.target.id)),
+                        .child(i18n::fill(
+                            self.t("Running {kind} on {id}."),
+                            &[
+                                ("kind", self.t(request.kind.as_str())),
+                                ("id", request.target.id.as_str()),
+                            ],
+                        )),
                 )
                 .child(
                     div()
@@ -2159,6 +2248,22 @@ impl Shell {
                     .into_any_element()
             }
         }
+    }
+
+    /// The consent and job card shown outside the detail pane.
+    ///
+    /// Library and Updates start operations without opening a detail pane, so
+    /// the exact request must still be visible and cancellable there.
+    fn render_operation_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if matches!(self.action, Action::None) || !matches!(self.detail, Detail::Closed) {
+            return div().into_any_element();
+        }
+        div()
+            .w_full()
+            .px(px(24.))
+            .pb(px(12.))
+            .child(self.render_detail_action(theme, None, None, cx))
+            .into_any_element()
     }
 
     fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -2719,7 +2824,8 @@ impl Render for Shell {
                     .gap_2()
                     .child(header),
             )
-            .child(div().flex_1().min_h_0().w_full().child(list));
+            .child(div().flex_1().min_h_0().w_full().child(list))
+            .child(self.render_operation_bar(&theme, cx));
 
         let detail = self.render_detail(&theme, cx);
         let has_detail = !matches!(self.detail, Detail::Closed);
