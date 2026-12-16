@@ -212,6 +212,7 @@ fn declares_interaction(interactions: UpdateInteractions) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MaintenanceWindow;
     use crate::package::{InstallScope, Ownership, PackageId, PackageRef, ProviderKind, SourceId};
 
     const IN_WINDOW: u32 = 4 * 60;

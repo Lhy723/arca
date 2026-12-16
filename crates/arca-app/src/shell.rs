@@ -516,6 +516,7 @@ impl Shell {
                             cached_at: Some(cached.observed_at_unix),
                         };
                         shell.refresh_visible();
+                        shell.selected = None;
                         shell.item_sizes = catalog::item_sizes(shell.visible.len());
                     } else {
                         shell.catalog = Catalog::Failed {
@@ -546,6 +547,7 @@ impl Shell {
                         cached_at: None,
                     };
                     shell.refresh_visible();
+                    shell.selected = None;
                     shell.item_sizes = catalog::item_sizes(shell.visible.len());
                 }
                 cx.notify();
@@ -606,6 +608,7 @@ impl Shell {
         }
         self.source_filter = filter;
         self.refresh_visible();
+        self.selected = None;
         self.list_scroll
             .scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
         cx.notify();
@@ -2059,6 +2062,7 @@ impl Shell {
             cached_at: None,
         };
         self.refresh_visible();
+        self.selected = None;
         self.item_sizes = catalog::item_sizes(self.visible.len());
         cx.notify();
     }
