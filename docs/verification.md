@@ -79,6 +79,16 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Escape cancels a pending confirmation first | **test** `shell.rs::escape_cancels_a_confirmation_before_it_closes_the_pane`; **host** `Update now` → card → Escape closed it with no job started |
 | Window materials actually composite the desktop | **host** desktop-capture pixels at 175 %: Solid `(10,10,10)`, Acrylic `(47,47,47)`, Mica `(34,35,35)`–`(91,92,94)` for the same window region |
 
+## Running the blocked checks
+
+`scripts/verify-readonly.ps1` runs every check that is allowed before the mutation gate (manager probes, inventories, scheduled-task query, headless dry pass, release artifacts, Sandbox state) and exits non-zero if any fails:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-readonly.ps1
+```
+
+The authorized procedure for the blocked items — exact commands, what must be observed rather than assumed, and the evidence each row needs — is [`docs/runbooks/mutation-verification.md`](runbooks/mutation-verification.md).
+
 ## Blocked work
 
 1. WinGet mutation and elevation matrix, Scoop update/uninstall, Store eligibility/terms — need a disposable Windows VM with a reset strategy.
