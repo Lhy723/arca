@@ -613,13 +613,22 @@ impl Shell {
         };
         cx.notify();
 
+        let busy = self
+            .t("Another maintenance operation is already running. Try again after it finishes.")
+            .to_owned();
         let task = cx.background_executor().spawn(async move {
+            let paths = PassPaths::discover().map_err(|error| error.to_string())?;
+            let claim = arca_runtime::acquire_mutation_lock(&paths)
+                .map_err(|error| error.to_string())?
+                .ok_or(busy)?;
             let provider =
                 Source::for_kind(request.target.provider).map_err(|error| error.to_string())?;
             let consent = Consent::grant(&request);
-            OperationService::new(provider)
+            let outcome = OperationService::new(provider)
                 .execute(&request, &consent)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
+            drop(claim);
+            outcome
         });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;

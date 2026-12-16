@@ -28,6 +28,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Include" => "包含",
             "Exclude" => "排除",
             "Confirm install" => "确认安装",
+            "Another maintenance operation is already running. Try again after it finishes." => {
+                "另一个维护操作正在运行，请在其完成后重试。"
+            }
             "Confirm update" => "确认更新",
             "Confirm uninstall" => "确认卸载",
             "Update now" => "立即更新",

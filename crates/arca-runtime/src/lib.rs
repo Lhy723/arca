@@ -15,5 +15,6 @@ pub use scheduler::{
     parse_registered_task, query_args,
 };
 pub use worker::{
-    PassOutcome, PassPaths, PassReport, WorkerOptions, minute_of_day, run_pass, run_pass_at,
+    PassOutcome, PassPaths, PassReport, WorkerOptions, acquire_mutation_lock, minute_of_day,
+    run_pass, run_pass_at,
 };

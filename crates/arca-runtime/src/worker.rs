@@ -56,6 +56,16 @@ pub fn run_pass(options: WorkerOptions) -> PassReport {
 }
 
 /// Pass entry point with explicit paths, so tests never touch the host profile.
+/// Takes the same claim a maintenance pass takes, for a foreground mutation.
+///
+/// Interactive installs, updates and uninstalls must not run while a pass is
+/// mutating the same machine, and a pass must not start while one is running.
+/// `None` means another Arca process holds the claim. The caller keeps the
+/// returned claim until its mutation and reconciliation finish.
+pub fn acquire_mutation_lock(paths: &PassPaths) -> Result<Option<PassClaim>, StorageError> {
+    PassClaim::acquire(&paths.claim, claim::now_unix())
+}
+
 pub fn run_pass_at(options: WorkerOptions, paths: &PassPaths) -> PassReport {
     let claim = match PassClaim::acquire(&paths.claim, claim::now_unix()) {
         Ok(Some(claim)) => claim,
@@ -311,6 +321,21 @@ mod tests {
             std::env::temp_dir().join(format!("arca-pass-{label}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&path).expect("temp dir");
         path
+    }
+
+    #[test]
+    fn a_foreground_mutation_cannot_share_the_pass_claim() {
+        let dir = temp_dir("foreground-claim");
+        let paths = PassPaths {
+            preferences: dir.join("preferences.json"),
+            claim: dir.join("update-pass.lock"),
+            audit: AuditLog::at(dir.join("operations.jsonl")),
+        };
+        let held = acquire_mutation_lock(&paths).expect("claim").expect("free");
+        assert!(acquire_mutation_lock(&paths).expect("claim").is_none());
+        drop(held);
+        assert!(acquire_mutation_lock(&paths).expect("claim").is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
