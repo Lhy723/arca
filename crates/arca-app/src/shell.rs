@@ -14,6 +14,7 @@ use arca_core::{
     ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey, UpdateInteractions,
     UpdateTarget, select,
 };
+use arca_runtime::{AuditRecord, PassPaths};
 use arca_service::{JobOutcome, OperationService};
 
 use crate::clock;
@@ -153,6 +154,14 @@ enum Updates {
     Failed(String),
 }
 
+/// Durable maintenance records for the tasks section.
+enum Tasks {
+    Idle,
+    Loading,
+    Ready(Vec<AuditRecord>),
+    Failed(String),
+}
+
 /// Read-only installed inventory for the library section.
 enum Library {
     Idle,
@@ -178,6 +187,7 @@ pub(crate) struct Shell {
     action: Action,
     library: Library,
     updates: Updates,
+    tasks: Tasks,
     /// Incremented per submitted search; completions for older queries are dropped.
     generation: u64,
     /// Incremented per opened detail; stale details never replace a newer one.
@@ -256,6 +266,7 @@ impl Shell {
             action: Action::None,
             library: Library::Idle,
             updates: Updates::Idle,
+            tasks: Tasks::Idle,
             generation: 0,
             detail_generation: 0,
             item_sizes: catalog::item_sizes(0),
@@ -367,6 +378,9 @@ impl Shell {
         }
         if section == Section::Updates {
             self.load_updates(cx);
+        }
+        if section == Section::Tasks && matches!(self.tasks, Tasks::Idle) {
+            self.load_tasks(cx);
         }
         cx.notify();
     }
@@ -551,6 +565,34 @@ impl Shell {
     fn dismiss_action(&mut self, cx: &mut Context<Self>) {
         self.action = Action::None;
         cx.notify();
+    }
+
+    /// Reads the append-only audit log so past decisions stay visible.
+    fn load_tasks(&mut self, cx: &mut Context<Self>) {
+        self.tasks = Tasks::Loading;
+        cx.notify();
+        let read = cx.background_executor().spawn(async move {
+            PassPaths::discover()
+                .map_err(|error| error.to_string())
+                .and_then(|paths| paths.audit.records().map_err(|error| error.to_string()))
+        });
+        cx.spawn(async move |this, cx| {
+            let loaded = read.await;
+            let _ = this
+                .update(cx, |shell: &mut Shell, cx| {
+                    shell.tasks = match loaded {
+                        Ok(mut records) => {
+                            records.reverse();
+                            records.truncate(50);
+                            Tasks::Ready(records)
+                        }
+                        Err(message) => Tasks::Failed(message),
+                    };
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
     }
 
     fn load_library(&mut self, cx: &mut Context<Self>) {
@@ -936,24 +978,32 @@ impl Shell {
                 }
                 Updates::Failed(message) => format!("Update check failed: {message}"),
             },
-            Section::Tasks => match &self.action {
-                Action::None => "No operations have run in this session.".to_owned(),
-                Action::Confirming { request, .. } => {
-                    format!("Waiting for confirmation: {}", request.target.id)
-                }
-                Action::Running { request } => {
-                    format!("Running {} on {}", request.kind.as_str(), request.target.id)
-                }
-                Action::Finished { outcome } => match outcome {
-                    Ok(job) => format!(
-                        "{} {}: {}",
-                        job.request.kind.as_str(),
-                        job.request.target.id,
-                        job.state.as_str()
-                    ),
-                    Err(message) => format!("Operation did not run: {message}"),
-                },
-            },
+            Section::Tasks => {
+                let records = match &self.tasks {
+                    Tasks::Idle | Tasks::Loading => "Reading maintenance records…".to_owned(),
+                    Tasks::Ready(records) => format!("{} recorded decision(s)", records.len()),
+                    Tasks::Failed(message) => format!("Task records unavailable: {message}"),
+                };
+                let action = match &self.action {
+                    Action::None => "No operation has run in this session.".to_owned(),
+                    Action::Confirming { request, .. } => {
+                        format!("Waiting for confirmation: {}", request.target.id)
+                    }
+                    Action::Running { request } => {
+                        format!("Running {} on {}", request.kind.as_str(), request.target.id)
+                    }
+                    Action::Finished { outcome } => match outcome {
+                        Ok(job) => format!(
+                            "{} {}: {}",
+                            job.request.kind.as_str(),
+                            job.request.target.id,
+                            job.state.as_str()
+                        ),
+                        Err(message) => format!("Operation did not run: {message}"),
+                    },
+                };
+                format!("{records} · {action}")
+            }
             Section::Settings => match &self.preference_warning {
                 Some(_) => "Preferences could not be loaded; factory priority is shown.".to_owned(),
                 None => {
@@ -1224,44 +1274,101 @@ impl Shell {
     }
 
     fn render_tasks(&self, theme: &Theme) -> AnyElement {
-        match &self.action {
-            Action::None => empty_pane(
-                theme,
-                "No operation has run in this session. Installs start from a result's detail pane after explicit confirmation.",
-            ),
-            Action::Confirming { request, .. } => empty_pane(
-                theme,
-                format!(
-                    "Waiting for confirmation: {} {}.",
-                    request.kind.as_str(),
-                    request.target.id
-                ),
-            ),
-            Action::Running { request } => empty_pane(
-                theme,
-                format!(
-                    "Running {} on {}. WinGet cannot report reliable progress.",
-                    request.kind.as_str(),
-                    request.target.id
-                ),
-            ),
-            Action::Finished { outcome: Ok(job) } => empty_pane(
-                theme,
-                format!(
-                    "{} {}: {}{}",
-                    job.request.kind.as_str(),
-                    job.request.target.id,
-                    job.state.as_str(),
-                    job.message
-                        .as_ref()
-                        .map(|message| format!(" · {message}"))
-                        .unwrap_or_default()
-                ),
-            ),
+        let mut content = v_flex().gap_3();
+        match &self.tasks {
+            Tasks::Idle | Tasks::Loading => {
+                content = content.child(empty_pane(theme, "Reading maintenance records…"));
+            }
+            Tasks::Failed(message) => {
+                content = content.child(empty_pane(
+                    theme,
+                    format!("Task records are unavailable: {message}"),
+                ));
+            }
+            Tasks::Ready(records) if records.is_empty() => {
+                content = content.child(empty_pane(
+                    theme,
+                    "No maintenance decision has been recorded yet. The updater writes one record per evaluated update.",
+                ));
+            }
+            Tasks::Ready(records) => {
+                let mut list = v_flex().id("tasks-list").gap_2().overflow_y_scroll();
+                for record in records {
+                    let version = record.version.clone().unwrap_or_else(|| "—".to_owned());
+                    let message = record.message.clone().unwrap_or_default();
+                    list = list.child(
+                        v_flex()
+                            .gap_1()
+                            .p_3()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(theme.border.opacity(0.7))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(record.package.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("{} · {version}", record.provider)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if record.state == "failed" {
+                                        theme.danger
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(if message.is_empty() {
+                                        record.state.clone()
+                                    } else {
+                                        format!("{} · {message}", record.state)
+                                    }),
+                            ),
+                    );
+                }
+                content = content.child(list);
+            }
+        }
+
+        let session = match &self.action {
+            Action::None => None,
+            Action::Confirming { request, .. } => Some(format!(
+                "Waiting for confirmation: {} {}.",
+                request.kind.as_str(),
+                request.target.id
+            )),
+            Action::Running { request } => Some(format!(
+                "Running {} on {}. WinGet cannot report reliable progress.",
+                request.kind.as_str(),
+                request.target.id
+            )),
+            Action::Finished { outcome: Ok(job) } => Some(format!(
+                "{} {}: {}{}",
+                job.request.kind.as_str(),
+                job.request.target.id,
+                job.state.as_str(),
+                job.message
+                    .as_ref()
+                    .map(|message| format!(" · {message}"))
+                    .unwrap_or_default()
+            )),
             Action::Finished {
                 outcome: Err(error),
-            } => empty_pane(theme, format!("The operation did not run: {error}")),
+            } => Some(format!("The operation did not run: {error}")),
+        };
+        if let Some(session) = session {
+            content = content.child(empty_pane(theme, session));
         }
+        content.into_any_element()
     }
 
     fn render_detail(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
