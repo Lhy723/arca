@@ -30,8 +30,9 @@ fn run() -> Result<(), String> {
         [command] if command == "notices" => write_notices(false),
         [command, flag] if command == "notices" && flag == "--check" => write_notices(true),
         [command] if command == "bench-search" => bench::run(),
+        [command] if command == "bench-cache" => bench::run_cache(),
         _ => Err(String::from(
-            "usage: xtask notices [--check] | xtask bench-search",
+            "usage: xtask notices [--check] | xtask bench-search | xtask bench-cache",
         )),
     }
 }

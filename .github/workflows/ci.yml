@@ -50,6 +50,9 @@ jobs:
       - name: Search benchmark
         run: cargo run -p xtask --locked -- bench-search
 
+      - name: Cache benchmark
+        run: cargo run -p xtask --locked -- bench-cache
+
       - name: Build release app
         run: cargo build --release -p arca-app --locked
 

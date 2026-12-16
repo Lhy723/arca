@@ -8321,6 +8321,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "arca-core",
+ "arca-storage",
  "serde_json",
 ]
 

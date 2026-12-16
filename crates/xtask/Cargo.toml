@@ -9,6 +9,7 @@ description = "Repository maintenance tasks: dependency inventory and notice gen
 
  [dependencies]
  arca-core = { path = "../arca-core" }
+arca-storage = { path = "../arca-storage" }
  serde_json.workspace = true
 
 [lints]

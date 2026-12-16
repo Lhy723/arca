@@ -12,6 +12,10 @@
 //!   three-letter query, followed by the same reference deduplication and
 //!   [`IdentityRegistry::group`] merge the application uses.
 //! - **warm repeat**: the same merged search repeated on warmed providers.
+//! - **cached search**: writing the whole fixture catalog into a
+//!   [`CatalogStore`](arca_storage::CatalogStore), loading it again and reading
+//!   the cached result back, i.e. the path the app takes when a repeated query
+//!   is answered from disk.
 //! - **catalog build**: enumerating every provider into an in-memory
 //!   `Vec<CatalogApp>` and grouping it. The trait offers no enumeration method,
 //!   so the benchmark uses the widest call it has, `search("", usize::MAX)`;
@@ -25,6 +29,8 @@
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::time::Instant;
+
+use arca_storage::{CatalogCache, CatalogStore};
 
 use arca_core::{
     AvailableUpdate, CanonicalKey, CatalogApp, CatalogDetails, IdentityRegistry, InstalledInstance,
@@ -52,6 +58,9 @@ const SEARCH_LIMIT: usize = 200;
 const WARMUP_RUNS: usize = 1;
 const TIMED_RUNS: usize = 5;
 
+const CACHE_SAVE_CEILING_MS: f64 = 400.0;
+const CACHE_LOAD_CEILING_MS: f64 = 400.0;
+const CACHE_LOOKUP_CEILING_MS: f64 = 50.0;
 const COLD_SEARCH_CEILING_MS: f64 = 250.0;
 const CATALOG_BUILD_CEILING_MS: f64 = 1500.0;
 
@@ -740,6 +749,111 @@ pub fn run() -> Result<(), String> {
     }
 }
 
+/// Cached-search benchmark: the path a repeated query takes from disk.
+///
+/// The fixture catalog is written through the real [`CatalogStore`], loaded back
+/// and read with `cached_search`, which is exactly what the app does when it
+/// answers a repeated query from the local cache.
+pub fn run_cache() -> Result<(), String> {
+    let data = FixtureData::generate()?;
+    let registry = fixture_registry(&data)?;
+    let catalog = build_catalog(&providers(&data), &registry)?;
+    let directory = std::env::temp_dir().join(format!("arca-bench-cache-{}", std::process::id()));
+    let store = CatalogStore::at(directory.join("catalog.json"));
+
+    let save = measure(|| -> Result<(), String> {
+        let mut cache = CatalogCache::default();
+        cache.record_search(SEARCH_QUERY, 1, &catalog.apps);
+        store.save(&cache).map_err(|error| error.to_string())
+    })?;
+
+    let load = measure(|| {
+        store
+            .load()
+            .map(|cache| cache.search_count())
+            .map_err(|error| error.to_string())
+    })?;
+
+    let lookup = measure(|| -> Result<usize, String> {
+        let cache = store.load().map_err(|error| error.to_string())?;
+        cache
+            .cached_search(SEARCH_QUERY)
+            .map(|cached| cached.apps.len())
+            .ok_or_else(|| String::from("the cached search disappeared"))
+    })?;
+
+    let bytes = std::fs::metadata(store.path())
+        .map(|metadata| metadata.len())
+        .unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&directory);
+
+    let rows = [
+        Row {
+            case: "cache save",
+            median_ms: save.median_ms,
+            max_ms: save.max_ms,
+            items: format!("{} apps -> {bytes} bytes", catalog.apps.len()),
+        },
+        Row {
+            case: "cache load",
+            median_ms: load.median_ms,
+            max_ms: load.max_ms,
+            items: format!("{} stored search(es)", load.last),
+        },
+        Row {
+            case: "cached lookup",
+            median_ms: lookup.median_ms,
+            max_ms: lookup.max_ms,
+            items: format!("{} apps returned", lookup.last),
+        },
+    ];
+
+    println!(
+        "cache benchmark: {} apps written, loaded and read back from a temporary CatalogStore; median of {TIMED_RUNS} runs after {WARMUP_RUNS} warmup",
+        catalog.apps.len()
+    );
+    println!(
+        "{:<20} {:>9} {:>8}  item counts",
+        "case", "median ms", "max ms"
+    );
+    for row in &rows {
+        println!(
+            "{:<20} {:>9.3} {:>8.3}  {}",
+            row.case, row.median_ms, row.max_ms, row.items
+        );
+    }
+
+    let violations = cache_ceiling_violations(save.median_ms, load.median_ms, lookup.median_ms);
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "benchmark ceiling exceeded: {}",
+            violations.join("; ")
+        ))
+    }
+}
+
+fn cache_ceiling_violations(save: f64, load: f64, lookup: f64) -> Vec<String> {
+    let mut violations = Vec::new();
+    if save > CACHE_SAVE_CEILING_MS {
+        violations.push(format!(
+            "cache save {save:.3} ms > {CACHE_SAVE_CEILING_MS:.0} ms"
+        ));
+    }
+    if load > CACHE_LOAD_CEILING_MS {
+        violations.push(format!(
+            "cache load {load:.3} ms > {CACHE_LOAD_CEILING_MS:.0} ms"
+        ));
+    }
+    if lookup > CACHE_LOOKUP_CEILING_MS {
+        violations.push(format!(
+            "cached lookup {lookup:.3} ms > {CACHE_LOOKUP_CEILING_MS:.0} ms"
+        ));
+    }
+    violations
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,6 +906,24 @@ mod tests {
         assert_eq!(median(&mut odd).expect("odd median"), 3.0);
         let mut even = [4.0, 1.0, 3.0, 2.0];
         assert_eq!(median(&mut even).expect("even median"), 2.5);
+    }
+
+    #[test]
+    fn cache_ceiling_violations_name_only_exceeded_cases() {
+        assert!(
+            cache_ceiling_violations(
+                CACHE_SAVE_CEILING_MS,
+                CACHE_LOAD_CEILING_MS,
+                CACHE_LOOKUP_CEILING_MS
+            )
+            .is_empty()
+        );
+        let violations = cache_ceiling_violations(
+            CACHE_SAVE_CEILING_MS + 1.0,
+            CACHE_LOAD_CEILING_MS + 1.0,
+            CACHE_LOOKUP_CEILING_MS + 1.0,
+        );
+        assert_eq!(violations.len(), 3);
     }
 
     #[test]
