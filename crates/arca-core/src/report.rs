@@ -28,8 +28,6 @@ pub const MAX_REPORT_BYTES: usize = 8 * 1024;
 /// Final line emitted when any cap dropped content.
 pub const TRUNCATION_MARKER: &str = "[truncated]";
 
-const WINDOWS_USER_PREFIX: &str = r"C:\Users\";
-const POSIX_USER_PREFIXES: [&str; 2] = ["/home/", "/Users/"];
 const USER_PLACEHOLDER: &str = "<user>";
 
 /// A diagnostics snapshot for one provider source.
@@ -174,39 +172,76 @@ impl DiagnosticsReport {
     }
 }
 
-/// Replaces a user-profile path prefix with `<user>`.
+/// Replaces every user-profile path in `text` with `<user>` placeholders.
 ///
-/// Recognized prefixes are `C:\Users\<name>` (drive, `Users` and separator
-/// matched case-insensitively), `/home/<name>` and `/Users/<name>`. The
-/// `<name>` segment ends at the next `\` or `/`, so the remainder of the path
-/// is preserved. Paths without one of these prefixes, or with an empty user
-/// segment, are returned unchanged.
-pub fn redact_path(path: &str) -> String {
-    if let Some(head) = path.get(..WINDOWS_USER_PREFIX.len())
-        && head.eq_ignore_ascii_case(WINDOWS_USER_PREFIX)
-    {
-        return redact_user_segment(path, WINDOWS_USER_PREFIX.len());
-    }
-    for prefix in POSIX_USER_PREFIXES {
-        if path.starts_with(prefix) {
-            return redact_user_segment(path, prefix.len());
+/// Recognized prefixes are `<drive>:\Users\<name>`, `<drive>:/Users/<name>`,
+/// `/home/<name>` and `/Users/<name>`, anywhere in the text, so a note such as
+/// `preferences: C:\Users\alice\...` is redacted too. The drive and `Users`
+/// parts match case-insensitively, `\\?\` extended prefixes are handled, and
+/// the `<name>` segment ends at the next `\` or `/`, which keeps the rest of the
+/// path readable.
+pub fn redact_path(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((start, prefix_len)) = earliest_prefix(rest) {
+        let tail = &rest[start + prefix_len..];
+        let end = tail.find(['\\', '/']).unwrap_or(tail.len());
+        if end == 0 {
+            // `<drive>:\Users\` with nothing after it names no user.
+            out.push_str(&rest[..start + prefix_len]);
+            rest = tail;
+            continue;
         }
+        out.push_str(&rest[..start]);
+        out.push_str(USER_PLACEHOLDER);
+        rest = &tail[end..];
     }
-    path.to_owned()
+    out.push_str(rest);
+    out
 }
 
-fn redact_user_segment(path: &str, prefix_len: usize) -> String {
-    let Some(rest) = path.get(prefix_len..) else {
-        return path.to_owned();
-    };
-    let end = rest.find(['\\', '/']).unwrap_or(rest.len());
-    if end == 0 {
-        return path.to_owned();
+/// Finds the earliest recognizable user-profile prefix in `text` and returns
+/// its byte offset and the byte length of the prefix through its final separator.
+fn earliest_prefix(text: &str) -> Option<(usize, usize)> {
+    for (index, _) in text.char_indices() {
+        let tail = &text[index..];
+        if let Some(len) = windows_prefix_len(tail) {
+            return Some((index, len));
+        }
+        if tail.starts_with("/home/") {
+            return Some((index, "/home/".len()));
+        }
+        if tail.starts_with("/Users/") {
+            return Some((index, "/Users/".len()));
+        }
     }
-    let mut redacted = String::with_capacity(USER_PLACEHOLDER.len() + rest.len() - end);
-    redacted.push_str(USER_PLACEHOLDER);
-    redacted.push_str(&rest[end..]);
-    redacted
+    None
+}
+
+/// Matches `<drive>:\Users\`, `<drive>:/Users/`, with or without the `\\?\`
+/// extended prefix; the drive letter, separators and `Users` may differ in case.
+fn windows_prefix_len(tail: &str) -> Option<usize> {
+    let bytes = tail.as_bytes();
+    let mut index = 0;
+    if bytes.starts_with(br"\\?\") {
+        index += 4;
+    }
+    if !bytes.get(index)?.is_ascii_alphabetic() || *bytes.get(index + 1)? != b':' {
+        return None;
+    }
+    index += 2;
+    if !matches!(bytes.get(index), Some(b'\\' | b'/')) {
+        return None;
+    }
+    index += 1;
+    if !bytes.get(index..index + 5)?.eq_ignore_ascii_case(b"Users") {
+        return None;
+    }
+    index += 5;
+    if !matches!(bytes.get(index), Some(b'\\' | b'/')) {
+        return None;
+    }
+    Some(index + 1)
 }
 
 fn fits(lines: &[String], marker: bool) -> bool {
@@ -332,6 +367,34 @@ Notes:
                 path,
                 "path should stay unchanged: {path}"
             );
+        }
+    }
+
+    #[test]
+    fn redaction_scans_embedded_paths_and_variants() {
+        for (input, expected) in [
+            (
+                r"preferences: C:\Users\alice\AppData\Roaming\Arca\preferences.json",
+                "preferences: <user>\\AppData\\Roaming\\Arca\\preferences.json",
+            ),
+            (
+                r"failed at \\?\C:\Users\bob\AppData\Local\Arca\logs",
+                "failed at <user>\\AppData\\Local\\Arca\\logs",
+            ),
+            (
+                "open c:/users/Carol/AppData/Local",
+                "open <user>/AppData/Local",
+            ),
+            (
+                "two paths: /home/dave/x and /Users/erin/y",
+                "two paths: <user>/x and <user>/y",
+            ),
+            (
+                r"UNC-style \\server\share\C:\Users\frank\z",
+                r"UNC-style \\server\share\<user>\z",
+            ),
+        ] {
+            assert_eq!(redact_path(input), expected, "input: {input}");
         }
     }
 

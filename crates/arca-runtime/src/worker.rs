@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use arca_core::PackageProvider;
+use arca_core::report::redact_path;
 use arca_core::{
     Consent, InstalledInstance, JobState, OperationKind, OperationRequest, UpdateInteractions,
     UpdatePolicy,
@@ -104,46 +105,116 @@ pub fn run_pass_with<P: PackageProvider + Clone>(
         };
     }
 
-    let report = check_and_apply(provider, options, &policy, &paths.audit, claim::now_unix());
-    let _ = claim.release();
-    report
+    check_and_apply(
+        provider,
+        options,
+        &paths.preferences,
+        &paths.audit,
+        claim,
+        &policy,
+    )
 }
 
+/// Runs every planned entry, re-reading preferences and the clock immediately
+/// before each mutation and appending each decision to the audit log as it is
+/// made, so a crash keeps the record of what already ran.
 fn check_and_apply<P: PackageProvider + Clone>(
     provider: P,
     options: WorkerOptions,
-    policy: &UpdatePolicy,
+    preferences_path: &std::path::Path,
     audit: &AuditLog,
-    now_unix: u64,
+    mut claim: PassClaim,
+    policy: &UpdatePolicy,
 ) -> PassReport {
     let service = OperationService::new(provider.clone());
     let updates = match provider.updates() {
         Ok(updates) => updates,
-        Err(error) => return failed(error),
+        Err(error) => {
+            let _ = claim.release();
+            return failed(error);
+        }
     };
     let planned = plan::plan(&updates, policy, minute_of_day(), &quiet_interactions);
     let mut executed = Vec::new();
 
     for entry in &planned {
+        if let Err(error) = claim.refresh() {
+            let _ = claim.release();
+            return PassReport {
+                outcome: PassOutcome::Failed(error.to_string()),
+                executed,
+            };
+        }
+        let now_unix = claim::now_unix();
         if !entry.is_allowed() {
-            executed.push(skip_record(entry, now_unix));
+            let record = skip_record(entry, now_unix);
+            if let Err(error) = audit.append(&record) {
+                let _ = claim.release();
+                return PassReport {
+                    outcome: PassOutcome::Failed(error.to_string()),
+                    executed,
+                };
+            }
+            executed.push(record);
             continue;
         }
         if options.dry_run {
-            executed.push(dry_run_record(entry, now_unix));
+            let record = dry_run_record(entry, now_unix);
+            if let Err(error) = audit.append(&record) {
+                let _ = claim.release();
+                return PassReport {
+                    outcome: PassOutcome::Failed(error.to_string()),
+                    executed,
+                };
+            }
+            executed.push(record);
             continue;
         }
-        executed.push(apply_one(&service, entry, now_unix));
+
+        // The policy may have changed while earlier updates ran: reload it and
+        // re-evaluate this entry against the current window before mutating.
+        let current = match load_preferences(preferences_path) {
+            Ok(preferences) => preferences,
+            Err(error) => {
+                let _ = claim.release();
+                return PassReport {
+                    outcome: PassOutcome::Failed(error.to_string()),
+                    executed,
+                };
+            }
+        };
+        let Some(entry) = reevaluate(current.update_policy(), entry) else {
+            continue;
+        };
+        if !entry.is_allowed() {
+            let record = skip_record(&entry, now_unix);
+            if let Err(error) = audit.append(&record) {
+                let _ = claim.release();
+                return PassReport {
+                    outcome: PassOutcome::Failed(error.to_string()),
+                    executed,
+                };
+            }
+            executed.push(record);
+            continue;
+        }
+        let record = apply_one(&service, &entry, now_unix);
+        if let Err(error) = audit.append(&record) {
+            drop(claim);
+            executed.push(record);
+            return PassReport {
+                outcome: PassOutcome::Failed(error.to_string()),
+                executed,
+            };
+        }
+        executed.push(record);
     }
 
-    let report = PassReport {
+    let _ = claim.release();
+    PassReport {
         outcome: PassOutcome::Ran(planned),
         executed,
-    };
-    if let Err(error) = audit_entries(audit, &report.executed) {
-        return failed(error);
     }
-    report
 }
 
 fn apply_one<P: PackageProvider + Clone>(
@@ -168,7 +239,7 @@ fn apply_one<P: PackageProvider + Clone>(
             package,
             Some(update.available_version.as_str()),
             outcome.state,
-            outcome.message.as_deref(),
+            outcome.message.as_deref().map(redact_path).as_deref(),
         )
         .at(now_unix),
         Err(error) => AuditRecord::for_package(
@@ -177,7 +248,7 @@ fn apply_one<P: PackageProvider + Clone>(
             package,
             Some(update.available_version.as_str()),
             JobState::Failed,
-            Some(&error.to_string()),
+            Some(&redact_path(&error.to_string())),
         )
         .at(now_unix),
     }
@@ -210,11 +281,23 @@ fn dry_run_record(entry: &PlannedUpdate, now_unix: u64) -> AuditRecord {
     .at(now_unix)
 }
 
-fn audit_entries(audit: &AuditLog, records: &[AuditRecord]) -> Result<(), StorageError> {
-    for record in records {
-        audit.append(record)?;
-    }
-    Ok(())
+/// Re-evaluates one planned update against the policy loaded just now.
+///
+/// This is the guard that makes a mid-pass policy change effective before the
+/// next mutation starts; it returns `None` only when the planner produced no
+/// entry, which cannot happen for a single input.
+fn reevaluate(
+    current_policy: &UpdatePolicy,
+    entry: &plan::PlannedUpdate,
+) -> Option<plan::PlannedUpdate> {
+    plan::plan(
+        std::slice::from_ref(&entry.update),
+        current_policy,
+        minute_of_day(),
+        &quiet_interactions,
+    )
+    .into_iter()
+    .next()
 }
 
 fn load_preferences(path: &std::path::Path) -> Result<Preferences, StorageError> {
@@ -404,6 +487,54 @@ mod tests {
         assert_eq!(recorded[0].state, "succeeded");
         assert_eq!(recorded[0].version.as_deref(), Some("2.0.0"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reevaluation_applies_an_exclusion_added_after_the_plan() {
+        use arca_core::{
+            AvailableUpdate, Decision, InstallScope, InstalledInstance, MaintenanceWindow,
+            Ownership, PackageId, PackageRef, ProviderKind, SkipReason, SourceId, UpdateTarget,
+        };
+
+        let instance = InstalledInstance {
+            package: PackageRef::new(
+                ProviderKind::Winget,
+                SourceId::new("winget").expect("source"),
+                PackageId::new("Git.Git").expect("id"),
+            ),
+            installed_version: "1.0.0".to_owned(),
+            scope: InstallScope::User,
+            ownership: Ownership::Observed {
+                provider: ProviderKind::Winget,
+            },
+        };
+        let update = AvailableUpdate {
+            instance: instance.clone(),
+            available_version: "2.0.0".to_owned(),
+        };
+        let mut policy = UpdatePolicy::default();
+        policy.set_automatic_install(true);
+        if let Some(window) = MaintenanceWindow::new(0, 1_439) {
+            policy.set_window(window);
+        }
+        let planned = plan::plan(
+            std::slice::from_ref(&update),
+            &policy,
+            600,
+            &quiet_interactions,
+        );
+        assert!(planned[0].is_allowed());
+
+        let mut changed = policy.clone();
+        assert!(changed.exclude(UpdateTarget::of(&instance)));
+        let after = reevaluate(&changed, &planned[0]).expect("one entry");
+        assert!(matches!(
+            after.decision,
+            Decision::Skipped {
+                reason: SkipReason::Excluded,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -7,7 +7,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -17,10 +16,16 @@ use arca_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{StorageError, atomic::write_atomic};
+use crate::{
+    StorageError,
+    atomic::{read_capped, write_atomic},
+};
 
 /// Schema version of the on-disk catalog cache.
 pub const CATALOG_CACHE_VERSION: u32 = 1;
+
+/// Largest catalog cache file accepted.
+pub const MAX_CATALOG_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Number of searches retained; the least recently observed one is evicted.
 pub const MAX_CACHED_SEARCHES: usize = 10;
@@ -149,21 +154,11 @@ impl CatalogStore {
 
     /// Loads the cache; a missing file is an empty cache, a broken one is an error.
     pub fn load(&self) -> Result<CatalogCache, StorageError> {
-        let text = match fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(CatalogCache::default());
-            }
-            Err(source) => {
-                return Err(StorageError::Io {
-                    action: "read",
-                    path: self.path.clone(),
-                    source,
-                });
-            }
+        let Some(bytes) = read_capped(&self.path, MAX_CATALOG_CACHE_BYTES, "catalog cache")? else {
+            return Ok(CatalogCache::default());
         };
         let file: CatalogCacheFile =
-            serde_json::from_str(&text).map_err(|error| StorageError::Corrupt {
+            serde_json::from_slice(&bytes).map_err(|error| StorageError::Corrupt {
                 path: self.path.clone(),
                 reason: error.to_string(),
             })?;

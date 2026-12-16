@@ -153,7 +153,15 @@ impl<R: CommandRunner> ScoopProvider<R> {
                 operation: "version-pinned Scoop operations",
             });
         }
-        self.run_text(command, Some(package.id.as_str()), MUTATE_TIMEOUT)?;
+        // `scoop install <id>` resolves the id by bucket order, so consent for
+        // `main/tool` could install `extras/tool`. Qualify the manifest with
+        // the source the user approved.
+        let argument = if command == "install" {
+            qualified(package)?
+        } else {
+            package.id.as_str().to_owned()
+        };
+        self.run_text(command, Some(&argument), MUTATE_TIMEOUT)?;
         Ok(())
     }
 }
@@ -225,17 +233,26 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
                 operation: "details for a package from another provider",
             });
         }
-        let text = self.run_text("info", Some(package.id.as_str()), INFO_TIMEOUT)?;
+        let query = qualified(package)?;
+        let text = self.run_text("info", Some(&query), INFO_TIMEOUT)?;
         let fields = parse_fields(&text)?;
-        if let Some(bucket) = field(&fields, "Bucket")
-            && bucket != package.source.as_str()
-        {
-            return Err(ProviderError::InvalidOutput {
-                reason: format!(
-                    "manifest is in bucket {bucket}, not the requested {}",
-                    package.source
-                ),
-            });
+        // `scoop-info.ps1` reports the owning bucket as `Source`; without it the
+        // answer may describe a same-id manifest from another bucket.
+        match field(&fields, "Source") {
+            Some(bucket) if bucket == package.source.as_str() => {}
+            Some(bucket) => {
+                return Err(ProviderError::InvalidOutput {
+                    reason: format!(
+                        "manifest is in bucket {bucket}, not the requested {}",
+                        package.source
+                    ),
+                });
+            }
+            None => {
+                return Err(ProviderError::InvalidOutput {
+                    reason: "info output has no Source field".to_owned(),
+                });
+            }
         }
         let name = field(&fields, "Name").unwrap_or_default();
         if name.trim().is_empty() {
@@ -262,7 +279,7 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
         if text.to_lowercase().contains("any apps installed") {
             return Ok(Vec::new());
         }
-        let Some(rows) = parse_table(&text, &["Name", "Version", "Source"]) else {
+        let Some(rows) = installed_rows(&text) else {
             if text.trim().is_empty() {
                 return Ok(Vec::new());
             }
@@ -272,19 +289,30 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
         };
         let mut instances = Vec::new();
         for row in rows {
+            // A broken app prints `Install failed` in the Info column and has no
+            // Source; it must not hide the healthy installations around it.
+            let failed = row.iter().any(|cell| cell.contains("Install failed"));
+            let bucket = row.get(2).map(|cell| cell.trim()).unwrap_or_default();
+            if failed || bucket.is_empty() {
+                continue;
+            }
             let name = required_cell(&row, 0)?;
             let version = required_cell(&row, 1)?;
-            let bucket = required_cell(&row, 2)?;
+            let scope = if row.iter().any(|cell| cell.contains("Global install")) {
+                InstallScope::Machine
+            } else {
+                InstallScope::User
+            };
             instances.push(InstalledInstance {
                 package: PackageRef::new(
                     ProviderKind::Scoop,
-                    source(&bucket)?,
+                    source(bucket)?,
                     PackageId::new(&name).map_err(|error| ProviderError::InvalidOutput {
                         reason: format!("invalid package id: {error}"),
                     })?,
                 ),
                 installed_version: version,
-                scope: InstallScope::User,
+                scope,
                 ownership: Ownership::Observed {
                     provider: ProviderKind::Scoop,
                 },
@@ -319,6 +347,36 @@ fn required_cell(row: &[&str], index: usize) -> ProviderResult<String> {
             reason: format!("table row is missing column {index}"),
         }),
     }
+}
+
+/// Parses `scoop list` rows, preferring the wide header that carries the Info
+/// column and falling back when PowerShell omitted the all-empty columns.
+fn installed_rows(text: &str) -> Option<Vec<Vec<&str>>> {
+    for expected in [
+        &["Name", "Version", "Source", "Updated", "Info"][..],
+        &["Name", "Version", "Source", "Updated"][..],
+        &["Name", "Version", "Source"][..],
+    ] {
+        if let Some(rows) = parse_table(text, expected) {
+            return Some(rows);
+        }
+    }
+    None
+}
+
+/// `<bucket>/<id>`, refusing bucket names Scoop would misparse.
+fn qualified(package: &PackageRef) -> ProviderResult<String> {
+    let bucket = package.source.as_str();
+    if bucket.is_empty()
+        || !bucket.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return Err(ProviderError::InvalidOutput {
+            reason: format!("bucket name {bucket:?} is not a plain Scoop bucket name"),
+        });
+    }
+    Ok(format!("{bucket}/{}", package.id))
 }
 
 fn source(bucket: &str) -> ProviderResult<SourceId> {
@@ -518,7 +576,7 @@ mod tests {
             request
                 .env
                 .iter()
-                .any(|(key, value)| { key == "ARCA_SCOOP_ARGUMENT" && value == "brotli" })
+                .any(|(key, value)| { key == "ARCA_SCOOP_ARGUMENT" && value == "main/brotli" })
         );
         assert!(request.args.iter().all(|arg| !arg.contains("brotli")));
         assert_eq!(request.timeout, MUTATE_TIMEOUT);
@@ -582,7 +640,7 @@ mod tests {
 
     #[test]
     fn info_rejects_a_manifest_from_another_bucket() {
-        let output = "Name: git\nDescription: distro\nVersion: 2.51.0\nBucket: extras\nWebsite: https://git-scm.com\n";
+        let output = "Name: git\nDescription: distro\nVersion: 2.51.0\nSource: extras\nWebsite: https://git-scm.com\n";
         let package = PackageRef::new(
             ProviderKind::Scoop,
             SourceId::new("main").unwrap(),
@@ -597,7 +655,7 @@ mod tests {
     #[test]
     fn info_parses_metadata() {
         let output = "Name: git\nDescription: Distributed version control\nVersion: 2.51.0\n\
-                      Bucket: main\nWebsite: https://git-scm.com\nLicense: GPL-2.0\n";
+                      Source: main\nWebsite: https://git-scm.com\nLicense: GPL-2.0\n";
         let package = PackageRef::new(
             ProviderKind::Scoop,
             SourceId::new("main").unwrap(),
@@ -607,6 +665,53 @@ mod tests {
         assert_eq!(details.name, "git");
         assert_eq!(details.version.as_deref(), Some("2.51.0"));
         assert_eq!(details.homepage.as_deref(), Some("https://git-scm.com"));
+    }
+
+    #[test]
+    fn info_without_a_source_field_is_refused() {
+        let output = "Name: git\nVersion: 2.51.0\nWebsite: https://git-scm.com\n";
+        let package = PackageRef::new(
+            ProviderKind::Scoop,
+            SourceId::new("main").unwrap(),
+            PackageId::new("git").unwrap(),
+        );
+        let error = provider(FakeRunner::ok(output))
+            .details(&package)
+            .unwrap_err();
+        assert!(matches!(error, ProviderError::InvalidOutput { .. }));
+    }
+
+    #[test]
+    fn info_is_requested_with_the_bucket_qualifier() {
+        let output = "Name: git\nVersion: 2.51.0\nSource: main\n";
+        let package = PackageRef::new(
+            ProviderKind::Scoop,
+            SourceId::new("main").unwrap(),
+            PackageId::new("git").unwrap(),
+        );
+        let provider = provider(FakeRunner::ok(output));
+        let _ = provider.details(&package).unwrap();
+        let calls = provider.runner.calls.borrow();
+        assert!(
+            calls[0]
+                .env
+                .iter()
+                .any(|(key, value)| key == "ARCA_SCOOP_ARGUMENT" && value == "main/git")
+        );
+    }
+
+    #[test]
+    fn installed_reads_scope_and_skips_failed_installs() {
+        let output = "Installed apps:\n\nName     Version  Source  Updated     Info\n----     -------  ------  ----------  ----\n\
+                      git      2.51.0   main    2026-12-01  Global install\n\
+                      broken   1.0.0            2026-12-02  Install failed\n\
+                      ripgrep  14.1.0   main    2026-12-03\n";
+        let instances = provider(FakeRunner::ok(output)).installed().unwrap();
+        assert_eq!(instances.len(), 2);
+        assert_eq!(instances[0].installed_version, "2.51.0");
+        assert_eq!(instances[0].scope, InstallScope::Machine);
+        assert_eq!(instances[1].package.id.as_str(), "ripgrep");
+        assert_eq!(instances[1].scope, InstallScope::User);
     }
 
     #[test]

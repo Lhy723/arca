@@ -118,6 +118,11 @@ impl CommunityMappings {
                 supported: COMMUNITY_MAPPINGS_VERSION,
             });
         }
+        if mappings.len() > MAX_GROUPS {
+            return Err(MappingError::InvalidGroup {
+                reason: format!("registry declares more than {MAX_GROUPS} groups"),
+            });
+        }
         let mut owners = HashMap::new();
         for group in &mappings {
             validate_group(group, &mut owners)?;
@@ -160,6 +165,15 @@ pub fn bundled() -> Result<CommunityMappings, MappingError> {
     CommunityMappings::bundled()
 }
 
+/// Longest accepted mapping label in bytes.
+pub const MAX_LABEL_BYTES: usize = 128;
+/// Longest accepted provenance string in bytes.
+pub const MAX_PROVENANCE_BYTES: usize = 256;
+/// Most groups a registry may declare.
+pub const MAX_GROUPS: usize = 512;
+/// Most members one group may declare.
+pub const MAX_MEMBERS: usize = 32;
+
 fn validate_group(
     group: &MappingGroup,
     owners: &mut HashMap<PackageRef, String>,
@@ -169,15 +183,41 @@ fn validate_group(
             reason: "mapping group label is empty".to_owned(),
         });
     }
+    if group.label.len() > MAX_LABEL_BYTES {
+        return Err(MappingError::InvalidGroup {
+            reason: format!("mapping group label exceeds {MAX_LABEL_BYTES} bytes"),
+        });
+    }
+    if group.label.chars().any(char::is_control) {
+        return Err(MappingError::InvalidGroup {
+            reason: "mapping group label contains control characters".to_owned(),
+        });
+    }
     if group.provenance.trim().is_empty() {
         let label = &group.label;
         return Err(MappingError::InvalidGroup {
             reason: format!("mapping group '{label}' has no provenance"),
         });
     }
+    if group.provenance.len() > MAX_PROVENANCE_BYTES {
+        return Err(MappingError::InvalidGroup {
+            reason: format!("mapping group provenance exceeds {MAX_PROVENANCE_BYTES} bytes"),
+        });
+    }
+    if group.provenance.chars().any(char::is_control) {
+        return Err(MappingError::InvalidGroup {
+            reason: "mapping group provenance contains control characters".to_owned(),
+        });
+    }
     if group.members.len() < 2 {
         return Err(MappingError::TooFewMembers {
             label: group.label.clone(),
+        });
+    }
+    if group.members.len() > MAX_MEMBERS {
+        let label = &group.label;
+        return Err(MappingError::InvalidGroup {
+            reason: format!("mapping group '{label}' lists more than {MAX_MEMBERS} members"),
         });
     }
     for member in &group.members {
@@ -934,6 +974,29 @@ mod tests {
     }
 
     #[test]
+    fn rejects_oversized_or_control_character_text() {
+        let members = vec![winget("Git.Git"), scoop("git")];
+        let long_label = "x".repeat(MAX_LABEL_BYTES + 1);
+        assert!(matches!(
+            MappingGroup::new(long_label, "test", members.clone()),
+            Err(MappingError::InvalidGroup { .. })
+        ));
+        let long_provenance = "y".repeat(MAX_PROVENANCE_BYTES + 1);
+        assert!(matches!(
+            MappingGroup::new("Git", long_provenance, members.clone()),
+            Err(MappingError::InvalidGroup { .. })
+        ));
+        assert!(matches!(
+            MappingGroup::new("Git\u{7}", "test", members.clone()),
+            Err(MappingError::InvalidGroup { .. })
+        ));
+        assert!(matches!(
+            MappingGroup::new("Git", "test\u{0}", members),
+            Err(MappingError::InvalidGroup { .. })
+        ));
+    }
+
+    #[test]
     fn override_key_matches_the_canonical_member() {
         let registry = registry(
             &[group("Git", vec![winget("Git.Git"), scoop("git")])],
@@ -943,7 +1006,7 @@ mod tests {
             registry
                 .override_key_for(&scoop("git"))
                 .map(|key| key.as_str()),
-            Some("winget:winget:Git.Git")
+            Some("winget:6:winget:Git.Git")
         );
         assert!(registry.override_key_for(&scoop("other")).is_none());
     }

@@ -1,7 +1,6 @@
 //! Versioned local preferences: global source ranking and per-app overrides.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -13,9 +12,18 @@ use arca_core::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::atomic::write_atomic;
+use crate::atomic::{read_capped, write_atomic};
 
 /// Current on-disk preferences schema version.
+/// Largest preferences file accepted; a normal file is a few kilobytes.
+pub const MAX_PREFERENCES_BYTES: usize = 64 * 1024;
+
+/// Longest accepted per-app override key.
+///
+/// Canonical keys are built from a provider, a source and a package id, each
+/// capped at 256 bytes, so they legitimately exceed the identifier limit.
+pub const MAX_APP_KEY_BYTES: usize = 1024;
+
 pub const PREFERENCES_VERSION: u32 = 6;
 /// Version of the bundled community mapping registry shipped with this build.
 ///
@@ -184,7 +192,7 @@ fn validate_app_key(key: &str) -> Result<(), PreferenceError> {
     if key.is_empty() {
         return Err(PreferenceError::EmptyAppKey);
     }
-    if key.len() > 256 {
+    if key.len() > MAX_APP_KEY_BYTES {
         return Err(PreferenceError::AppKeyTooLong);
     }
     if key.chars().any(char::is_control) {
@@ -287,18 +295,8 @@ impl PreferenceStore {
     ///
     /// Corrupt or newer files are errors and are never rewritten here.
     pub fn load(&self) -> Result<Preferences, StorageError> {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Preferences::default());
-            }
-            Err(source) => {
-                return Err(StorageError::Io {
-                    action: "read",
-                    path: self.path.clone(),
-                    source,
-                });
-            }
+        let Some(bytes) = read_capped(&self.path, MAX_PREFERENCES_BYTES, "preferences")? else {
+            return Ok(Preferences::default());
         };
         let file: PreferencesFile =
             serde_json::from_slice(&bytes).map_err(|error| StorageError::Corrupt {
@@ -448,6 +446,7 @@ impl PreferenceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TempDir(PathBuf);
@@ -680,8 +679,13 @@ mod tests {
             Err(PreferenceError::EmptyAppKey)
         );
         assert_eq!(
-            preferences.set_per_app_override(&"x".repeat(257), source.clone()),
+            preferences.set_per_app_override(&"x".repeat(MAX_APP_KEY_BYTES + 1), source.clone()),
             Err(PreferenceError::AppKeyTooLong)
+        );
+        // Canonical keys combine provider, source and id, each up to 256 bytes.
+        assert_eq!(
+            preferences.set_per_app_override(&"x".repeat(600), source.clone()),
+            Ok(())
         );
         assert_eq!(
             preferences.set_per_app_override("bad\nkey", source),

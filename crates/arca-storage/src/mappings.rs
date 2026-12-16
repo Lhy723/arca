@@ -13,10 +13,16 @@ use std::{
 use arca_core::{CommunityMappings, MappingGroup};
 use serde::{Deserialize, Serialize};
 
-use crate::{StorageError, atomic::write_atomic};
+use crate::{
+    StorageError,
+    atomic::{read_capped, write_atomic},
+};
 
 /// The local mapping file format this build writes.
 pub const MAPPINGS_VERSION: u32 = 1;
+
+/// Largest local mapping file accepted.
+pub const MAX_MAPPINGS_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct MappingsFile {
@@ -70,16 +76,8 @@ impl MappingStore {
     /// validated with the same rules as the bundled registry, so the caller can
     /// hand them to [`arca_core::CommunityMappings::apply`] directly.
     pub fn load(&self) -> Result<Vec<MappingGroup>, StorageError> {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(source) => {
-                return Err(StorageError::Io {
-                    action: "read",
-                    path: self.path.clone(),
-                    source,
-                });
-            }
+        let Some(bytes) = read_capped(&self.path, MAX_MAPPINGS_BYTES, "identity mappings")? else {
+            return Ok(Vec::new());
         };
         let text = std::str::from_utf8(&bytes).map_err(|error| StorageError::Corrupt {
             path: self.path.clone(),

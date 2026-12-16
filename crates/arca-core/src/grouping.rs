@@ -155,8 +155,15 @@ impl IdentityRegistry {
             let Some(first) = group.members.first() else {
                 continue;
             };
-            let key =
-                CanonicalKey::new(format!("{}:{}:{}", first.provider, first.source, first.id))?;
+            // Length-prefixed so `("a:b", "c")` and `("a", "b:c")` stay distinct
+            // even though identifiers may contain colons.
+            let key = CanonicalKey::new(format!(
+                "{}:{}:{}:{}",
+                first.provider,
+                first.source.as_str().len(),
+                first.source,
+                first.id
+            ))?;
             if overrides {
                 // A user group replaces every bundled group it touches, so a
                 // member left out of the user's group is no longer merged.
@@ -197,15 +204,26 @@ impl IdentityRegistry {
         let mut index: HashMap<CanonicalKey, usize> = HashMap::new();
 
         for app in apps {
-            let Some(key) = app
+            // A user override on any ref outranks a bundled mapping on another
+            // ref: the user's grouping decision is the authoritative one.
+            let chosen = app
                 .refs()
                 .iter()
-                .find_map(|package| self.canonical_for(package))
-                .map(|entry| entry.canonical.clone())
-            else {
+                .find_map(|package| {
+                    self.overrides
+                        .iter()
+                        .find(|entry| same_package(&entry.package, package))
+                })
+                .or_else(|| {
+                    app.refs()
+                        .iter()
+                        .find_map(|package| self.canonical_for(package))
+                });
+            let Some(chosen) = chosen else {
                 merged.push(app);
                 continue;
             };
+            let key = chosen.canonical.clone();
 
             if let Some(&position) = index.get(&key) {
                 let group = &mut merged[position];
@@ -218,12 +236,7 @@ impl IdentityRegistry {
             }
 
             let mut group = app;
-            if let Some(entry) = group
-                .refs()
-                .iter()
-                .find_map(|package| self.canonical_for(package))
-                && let Some(name) = &entry.display_name
-            {
+            if let Some(name) = &chosen.display_name {
                 group = group.with_display_name(name.clone());
             }
             index.insert(key, merged.len());
@@ -359,6 +372,54 @@ mod tests {
         let grouped = registry.group(vec![app("A", vec![package])]);
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].display_name(), "User name");
+    }
+
+    #[test]
+    fn colon_containing_identifiers_do_not_collide() {
+        let mut registry = IdentityRegistry::new(1);
+        let source_colon = MappingGroup::new(
+            "Source colon",
+            "test",
+            vec![
+                package(ProviderKind::Winget, "a:b", "c"),
+                package(ProviderKind::Scoop, "main", "alpha"),
+            ],
+        )
+        .unwrap();
+        let id_colon = MappingGroup::new(
+            "Id colon",
+            "test",
+            vec![
+                package(ProviderKind::Winget, "a", "b:c"),
+                package(ProviderKind::Scoop, "main", "beta"),
+            ],
+        )
+        .unwrap();
+        registry.apply_groups(&[source_colon], false).unwrap();
+        registry.apply_groups(&[id_colon], false).unwrap();
+
+        let grouped = registry.group(vec![
+            app("First", vec![package(ProviderKind::Winget, "a:b", "c")]),
+            app("Second", vec![package(ProviderKind::Winget, "a", "b:c")]),
+        ]);
+        assert_eq!(grouped.len(), 2, "distinct sources must not share a key");
+    }
+
+    #[test]
+    fn an_override_on_a_later_ref_outranks_a_bundled_mapping() {
+        let winget = package(ProviderKind::Winget, "winget", "Acme.Tool");
+        let scoop = package(ProviderKind::Scoop, "main", "acme");
+        let mut registry = IdentityRegistry::new(1);
+        registry
+            .add_bundled(key("bundled"), Some("Bundled".to_owned()), winget.clone())
+            .unwrap();
+        registry
+            .add_override(key("user"), Some("User".to_owned()), scoop.clone())
+            .unwrap();
+
+        let grouped = registry.group(vec![app("Acme", vec![winget, scoop])]);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].display_name(), "User");
     }
 
     #[test]

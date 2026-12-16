@@ -227,6 +227,11 @@ fn mutation_arguments(
         package.id.as_str().to_owned(),
         "--exact".to_owned(),
         "--disable-interactivity".to_owned(),
+        // Failure classification matches English markers, and ADR 0006 pins the
+        // output locale so a localized host cannot turn NotFound into a generic
+        // failure.
+        "--output-locale".to_owned(),
+        "en-US".to_owned(),
     ];
     if subcommand != "uninstall" {
         args.push("--accept-package-agreements".to_owned());
@@ -335,6 +340,13 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
         if package.provider != self.kind {
             return Err(ProviderError::Unsupported {
                 operation: "details for a package from another provider",
+            });
+        }
+        // The request always targets this adapter's configured source, so a ref
+        // from another source would silently describe a different package.
+        if package.source != self.source {
+            return Err(ProviderError::Unsupported {
+                operation: "details for a package from another source",
             });
         }
         let request = self
@@ -1165,6 +1177,32 @@ Bare Bare.App 1.0\r
         assert_eq!(calls[0].args, preview);
         assert_eq!(preview.first().map(String::as_str), Some("install"));
         assert!(contains_pair(&preview, "--version", "2.56.1.2"));
+    }
+
+    #[test]
+    fn mutations_pin_the_output_locale() {
+        let preview = exact_arguments(OperationKind::Install, &git_ref(), None).unwrap();
+        assert!(contains_pair(&preview, "--output-locale", "en-US"));
+        let provider = WingetProvider::new(RecordingRunner::default());
+        provider.install(&git_ref(), None).unwrap();
+        assert!(contains_pair(
+            &provider.runner.calls.borrow()[0].args,
+            "--output-locale",
+            "en-US"
+        ));
+    }
+
+    #[test]
+    fn details_rejects_a_ref_from_another_source() {
+        let provider = WingetProvider::new(RecordingRunner::default());
+        let foreign = PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget-font").unwrap(),
+            PackageId::new("Git.Git").unwrap(),
+        );
+        let error = provider.details(&foreign).unwrap_err();
+        assert!(matches!(error, ProviderError::Unsupported { .. }));
+        assert!(provider.runner.calls.borrow().is_empty());
     }
 
     #[test]
