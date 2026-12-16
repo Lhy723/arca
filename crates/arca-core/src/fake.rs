@@ -4,10 +4,22 @@
 
 use std::cell::RefCell;
 
-use crate::package::{CatalogApp, CatalogDetails, InstalledInstance, PackageRef, ProviderKind};
+use crate::job::OperationKind;
+use crate::package::{
+    CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership, PackageRef,
+    ProviderKind,
+};
 use crate::provider::{
     PackageProvider, ProviderCapabilities, ProviderError, ProviderHealth, ProviderResult,
 };
+
+/// One mutation the fake provider was asked to perform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MutationRecord {
+    pub kind: OperationKind,
+    pub package: PackageRef,
+    pub version: Option<String>,
+}
 
 #[derive(Debug)]
 pub struct FakeProvider {
@@ -15,9 +27,11 @@ pub struct FakeProvider {
     capabilities: ProviderCapabilities,
     health: ProviderHealth,
     pub catalog: Vec<CatalogDetails>,
-    pub installed: Vec<InstalledInstance>,
     pub search_error: Option<ProviderError>,
     pub installed_error: Option<ProviderError>,
+    installed: RefCell<Vec<InstalledInstance>>,
+    mutations: RefCell<Vec<MutationRecord>>,
+    mutation_error: RefCell<Option<ProviderError>>,
     searches: RefCell<Vec<String>>,
 }
 
@@ -30,9 +44,11 @@ impl FakeProvider {
                 version: Some("fake-1.0".to_owned()),
             },
             catalog: Vec::new(),
-            installed: Vec::new(),
             search_error: None,
             installed_error: None,
+            installed: RefCell::new(Vec::new()),
+            mutations: RefCell::new(Vec::new()),
+            mutation_error: RefCell::new(None),
             searches: RefCell::new(Vec::new()),
         }
     }
@@ -42,19 +58,88 @@ impl FakeProvider {
         self
     }
 
+    pub fn with_capabilities(mut self, capabilities: ProviderCapabilities) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
+
     pub fn with_catalog(mut self, catalog: Vec<CatalogDetails>) -> Self {
         self.catalog = catalog;
         self
     }
 
     pub fn with_installed(mut self, installed: Vec<InstalledInstance>) -> Self {
-        self.installed = installed;
+        self.installed = RefCell::new(installed);
         self
+    }
+
+    /// Makes the next mutation fail with `error` without changing inventory.
+    pub fn fail_next_mutation(&self, error: ProviderError) {
+        *self.mutation_error.borrow_mut() = Some(error);
     }
 
     pub fn searches(&self) -> Vec<String> {
         self.searches.borrow().clone()
     }
+
+    pub fn mutations(&self) -> Vec<MutationRecord> {
+        self.mutations.borrow().clone()
+    }
+
+    fn mutate(
+        &self,
+        kind: OperationKind,
+        package: &PackageRef,
+        version: Option<&str>,
+    ) -> ProviderResult<()> {
+        self.mutations.borrow_mut().push(MutationRecord {
+            kind,
+            package: package.clone(),
+            version: version.map(str::to_owned),
+        });
+        if let Some(error) = self.mutation_error.borrow_mut().take() {
+            return Err(error);
+        }
+
+        let mut installed = self.installed.borrow_mut();
+        let position = installed
+            .iter()
+            .position(|instance| same_package(&instance.package, package));
+        match kind {
+            OperationKind::Install => {
+                let entry = InstalledInstance {
+                    package: package.clone(),
+                    installed_version: version.unwrap_or("1.0.0").to_owned(),
+                    scope: InstallScope::Unknown,
+                    ownership: Ownership::Observed {
+                        provider: self.kind,
+                    },
+                };
+                match position {
+                    Some(index) => installed[index] = entry,
+                    None => installed.push(entry),
+                }
+            }
+            OperationKind::Update => {
+                let Some(index) = position else {
+                    return Err(ProviderError::NotFound);
+                };
+                installed[index].installed_version = version.unwrap_or("2.0.0").to_owned();
+            }
+            OperationKind::Uninstall => {
+                if let Some(index) = position {
+                    installed.remove(index);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn same_package(candidate: &PackageRef, requested: &PackageRef) -> bool {
+    candidate.provider == requested.provider
+        && candidate.source == requested.source
+        && candidate.id == requested.id
 }
 
 impl PackageProvider for FakeProvider {
@@ -108,14 +193,26 @@ impl PackageProvider for FakeProvider {
         if let Some(error) = &self.installed_error {
             return Err(error.clone());
         }
-        Ok(self.installed.clone())
+        Ok(self.installed.borrow().clone())
+    }
+
+    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+        self.mutate(OperationKind::Install, package, version)
+    }
+
+    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+        self.mutate(OperationKind::Update, package, version)
+    }
+
+    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
+        self.mutate(OperationKind::Uninstall, package, None)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::package::{InstallScope, Ownership, PackageId, SourceId};
+    use crate::package::{PackageId, SourceId};
 
     fn details(name: &str, id: &str) -> CatalogDetails {
         CatalogDetails {
@@ -132,6 +229,14 @@ mod tests {
             license: None,
             installer_sha256: None,
         }
+    }
+
+    fn git() -> PackageRef {
+        PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget").unwrap(),
+            PackageId::new("Git.Git").unwrap(),
+        )
     }
 
     #[test]
@@ -185,11 +290,7 @@ mod tests {
     fn details_require_an_exact_source_qualified_identity() {
         let provider =
             FakeProvider::new(ProviderKind::Winget).with_catalog(vec![details("Git", "Git.Git")]);
-        let exact = PackageRef::new(
-            ProviderKind::Winget,
-            SourceId::new("winget").unwrap(),
-            PackageId::new("Git.Git").unwrap(),
-        );
+        let exact = git();
         assert_eq!(provider.details(&exact).unwrap().name, "Git");
 
         let wrong_source = PackageRef {
@@ -204,11 +305,7 @@ mod tests {
 
     #[test]
     fn installed_reports_observed_instances_and_errors() {
-        let package = PackageRef::new(
-            ProviderKind::Winget,
-            SourceId::new("winget").unwrap(),
-            PackageId::new("Git.Git").unwrap(),
-        );
+        let package = git();
         let provider = FakeProvider::new(ProviderKind::Winget).with_installed(vec![
             InstalledInstance {
                 package: package.clone(),
@@ -237,5 +334,48 @@ mod tests {
             ..FakeProvider::new(ProviderKind::Winget)
         };
         assert_eq!(failing.installed().unwrap_err(), ProviderError::Timeout);
+    }
+
+    #[test]
+    fn mutations_change_inventory_and_are_recorded() {
+        let provider = FakeProvider::new(ProviderKind::Winget);
+        let package = git();
+
+        provider.install(&package, Some("2.56.1.2")).unwrap();
+        let installed = provider.installed().unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].installed_version, "2.56.1.2");
+
+        provider.update(&package, Some("2.57.0")).unwrap();
+        assert_eq!(provider.installed().unwrap()[0].installed_version, "2.57.0");
+
+        provider.uninstall(&package).unwrap();
+        assert!(provider.installed().unwrap().is_empty());
+
+        let kinds: Vec<OperationKind> = provider
+            .mutations()
+            .into_iter()
+            .map(|record| record.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                OperationKind::Install,
+                OperationKind::Update,
+                OperationKind::Uninstall
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_mutation_leaves_inventory_untouched() {
+        let provider = FakeProvider::new(ProviderKind::Winget);
+        provider.fail_next_mutation(ProviderError::PermissionDenied {
+            reason: "elevation declined".to_owned(),
+        });
+
+        assert!(provider.install(&git(), None).is_err());
+        assert!(provider.installed().unwrap().is_empty());
+        assert_eq!(provider.mutations().len(), 1);
     }
 }

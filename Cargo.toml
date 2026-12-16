@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/arca-app", "crates/arca-core", "crates/arca-providers"]
+members = ["crates/arca-app", "crates/arca-core", "crates/arca-providers", "crates/arca-service"]
 
 [workspace.package]
 version = "0.0.0"

@@ -244,6 +244,12 @@ Goal: resolve the risks before building a large UI or repository.
 
 **M0 evidence status (2026-12-16, host Windows 11 build 26300.10251, Rust 1.100.1 MSVC, winget v1.30.320, Scoop v0.6.0):** workspace builds and all four AGENTS.md checks pass locally; native GPUI Kit window opens and sidebar/search/5,000-row virtual list/theme switch work via `cua-driver`; Solid, Acrylic (`Blurred`) and Mica were visually verified with a patterned backdrop and Solid fallback — no upstream patch needed. CI workflow and `Cargo.lock` are committed; the GitHub Actions run has not been observed yet. All three source families have read-only spikes recorded in `docs/decisions/0003-provider-integration.md`: WinGet CLI and the official `Microsoft.WinGet.Client` 1.30.320 module (loaded from an extracted nupkg, not installed), a live Scoop `v0.6.0` installed per-user after explicit authorization, and msstore discovery/details. Timings, metadata coverage and the provisional cache/matching strategy are in `docs/decisions/0005-catalog-and-cache.md`; the WinGet transport decision (CLI only for M1, module/COM deferred) is in `docs/decisions/0006-winget-transport-and-baseline.md`, along with the provisional Windows baseline and the host install/rollback record. Remaining unverified: Store inventory/identity correlation (known upstream `winget` limitation; Appx package APIs planned), Store eligibility/install semantics, Scoop inventory rows with real installed apps, and console encoding when launched from the Rust process. **Gate not fully met / phase not complete:** boxes left unchecked are open — minimum supported Windows 11 build Q05 (only build 26300 tested) and guided setup verification, which requires an authorized disposable Windows VM and was not performed. Maintainer decision 2026-12-16: no VM is available, VM-dependent verification is explicitly waived for development and recorded as accepted risk in ADR 0006; those boxes remain unchecked and are release gates. No real mutating tests were run.
 
+### Test environment policy (maintainer decision, 2026-12-16)
+
+No dedicated Windows virtual machine is currently available. The development host may be used for development, compilation, UI debugging and read-only integration tests. Automated tests use mock providers, captured fixtures and GitHub Actions; development does not stop because isolated-environment checks are unavailable.
+
+Real install/update/uninstall and system configuration changes must not run on the host without explicit user authorization. Tests that require real system mutation, elevation, or an isolated Windows environment are marked pending verification and must be completed in an authorized disposable Windows environment before formal release. Results are never fabricated: a pending check stays unchecked.
+
 ### M1 — First vertical slice: WinGet
 
 Goal: one real end-to-end workflow from search to verified installation rather than many disconnected screens.
@@ -254,7 +260,7 @@ Goal: one real end-to-end workflow from search to verified installation rather t
 - [ ] Show visible success/failure, indeterminate progress when needed, provider unavailable/offline state, and actionable diagnostics.
 - [ ] Test malformed output, wrong/ambiguous IDs, missing manager, no-network, canceled operation and failure; test actual install/update/uninstall only in an authorized disposable Windows environment.
 
-**Gate:** a known WinGet package can be found, installed, recognized, and removed in a controlled Windows VM; updates are demonstrated with a suitable known fixture/package or explicitly remain unverified. Unit tests pass and no UI blocking is observed.
+**Gate:** a known WinGet package can be found, installed, recognized, and removed in a controlled Windows VM; updates are demonstrated with a suitable known fixture/package or explicitly remain unverified. Unit tests pass and no UI blocking is observed. While no isolated environment is authorized, mutation code and fake-provider tests may land, but this gate stays unverified.
 
 ### M2 — Scoop, Microsoft Store and multi-source catalog
 

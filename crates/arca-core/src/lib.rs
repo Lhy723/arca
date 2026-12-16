@@ -9,7 +9,7 @@ mod provider;
 
 pub mod fake;
 
-pub use job::{JobState, OperationKind, OperationRequest};
+pub use job::{Consent, JobState, OperationKind, OperationRequest};
 pub use package::{
     Architecture, CatalogApp, CatalogDetails, IdentityError, InstallScope, InstalledInstance,
     Ownership, PackageId, PackageRef, ProviderKind, SourceId,

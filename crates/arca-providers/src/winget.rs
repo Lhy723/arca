@@ -22,6 +22,11 @@ const NO_MATCH_CODE: i32 = -1_978_335_212;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(60);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Upper bound for a version string passed back to the CLI.
+const MAX_VERSION_LEN: usize = 128;
 
 /// A source reported by `winget source list`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +119,81 @@ impl<R: CommandRunner> WingetProvider<R> {
             .args(["--disable-interactivity", "--output-locale", "en-US"])
             .with_timeout(timeout)
     }
+
+    fn mutate(
+        &self,
+        subcommand: &str,
+        package: &PackageRef,
+        version: Option<&str>,
+        timeout: Duration,
+    ) -> ProviderResult<()> {
+        let version = validate_version(version)?;
+        let mut args = vec![
+            subcommand.to_owned(),
+            "--source".to_owned(),
+            package.source.as_str().to_owned(),
+            "--id".to_owned(),
+            package.id.as_str().to_owned(),
+            "--exact".to_owned(),
+            "--disable-interactivity".to_owned(),
+        ];
+        if subcommand != "uninstall" {
+            args.push("--accept-package-agreements".to_owned());
+            args.push("--accept-source-agreements".to_owned());
+        }
+        if let Some(version) = &version {
+            args.push("--version".to_owned());
+            args.push(version.clone());
+        }
+
+        let output = self.run(
+            &CommandRequest::new(&self.program)
+                .args(args)
+                .with_timeout(timeout),
+        )?;
+        if output.code == Some(0) {
+            return Ok(());
+        }
+        let reported = format!("{}\n{}", output.stdout, output.stderr);
+        if output.code == Some(NO_MATCH_CODE)
+            || reported.contains("No package found matching input criteria.")
+            || reported.contains("No installed package found matching input criteria.")
+        {
+            return Err(ProviderError::NotFound);
+        }
+        Err(ProviderError::Unavailable {
+            reason: format!(
+                "winget {subcommand} exited with {:?}: {}",
+                output.code,
+                first_reported_line(&output)
+            ),
+        })
+    }
+}
+
+/// Versions are untrusted display data: reject empty or control characters
+/// before they become an argument.
+fn validate_version(version: Option<&str>) -> ProviderResult<Option<String>> {
+    let Some(version) = version else {
+        return Ok(None);
+    };
+    let version = version.trim();
+    if version.is_empty() {
+        return Err(ProviderError::InvalidOutput {
+            reason: "version must not be empty".to_owned(),
+        });
+    }
+    if version.len() > MAX_VERSION_LEN {
+        return Err(ProviderError::InvalidOutput {
+            reason: format!("version is longer than {MAX_VERSION_LEN} bytes"),
+        });
+    }
+    if version.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(ProviderError::InvalidOutput {
+            reason: "version contains whitespace or control characters".to_owned(),
+        });
+    }
+    Ok(Some(version.to_owned()))
 }
 
 impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
@@ -122,7 +202,12 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities::read_only()
+        ProviderCapabilities {
+            install: true,
+            update: true,
+            uninstall: true,
+            ..ProviderCapabilities::read_only()
+        }
     }
 
     fn health(&self) -> ProviderResult<ProviderHealth> {
@@ -231,6 +316,18 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             });
         }
         Ok(instances)
+    }
+
+    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+        self.mutate("install", package, version, INSTALL_TIMEOUT)
+    }
+
+    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+        self.mutate("upgrade", package, version, INSTALL_TIMEOUT)
+    }
+
+    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
+        self.mutate("uninstall", package, None, UNINSTALL_TIMEOUT)
     }
 }
 
@@ -520,6 +617,8 @@ fn token_positions(line: &str) -> Vec<(usize, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
 
     #[derive(Debug)]
@@ -547,6 +646,46 @@ mod tests {
         fn run(&self, _request: &CommandRequest) -> ProviderResult<CommandOutput> {
             self.result.clone()
         }
+    }
+
+    #[derive(Debug)]
+    struct RecordingRunner {
+        calls: RefCell<Vec<CommandRequest>>,
+        output: CommandOutput,
+    }
+
+    impl Default for RecordingRunner {
+        fn default() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                output: CommandOutput {
+                    code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
+            }
+        }
+    }
+
+    impl RecordingRunner {
+        fn with_output(output: CommandOutput) -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                output,
+            }
+        }
+    }
+
+    impl CommandRunner for RecordingRunner {
+        fn run(&self, request: &CommandRequest) -> ProviderResult<CommandOutput> {
+            self.calls.borrow_mut().push(request.clone());
+            Ok(self.output.clone())
+        }
+    }
+
+    fn contains_pair(args: &[String], key: &str, value: &str) -> bool {
+        args.windows(2)
+            .any(|pair| pair[0] == key && pair[1] == value)
     }
 
     #[derive(Debug)]
@@ -767,5 +906,83 @@ Bare Bare.App 1.0\r
             provider.installed(),
             Err(ProviderError::InvalidOutput { .. })
         ));
+    }
+
+    #[test]
+    fn install_uses_the_exact_source_qualified_identity() {
+        let provider = WingetProvider::new(RecordingRunner::default());
+        provider.install(&git_ref(), Some("2.56.1.2")).unwrap();
+
+        let calls = provider.runner.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        let args = &calls[0].args;
+        assert_eq!(args.first().map(String::as_str), Some("install"));
+        assert!(contains_pair(args, "--source", "winget"));
+        assert!(contains_pair(args, "--id", "Git.Git"));
+        assert!(args.iter().any(|arg| arg == "--exact"));
+        assert!(contains_pair(args, "--version", "2.56.1.2"));
+        assert!(args.iter().any(|arg| arg == "--accept-package-agreements"));
+        assert!(args.iter().any(|arg| arg == "--accept-source-agreements"));
+        assert_eq!(calls[0].timeout, INSTALL_TIMEOUT);
+    }
+
+    #[test]
+    fn update_uses_upgrade_and_the_same_exact_identity() {
+        let provider = WingetProvider::new(RecordingRunner::default());
+        provider.update(&git_ref(), None).unwrap();
+
+        let calls = provider.runner.calls.borrow();
+        let args = &calls[0].args;
+        assert_eq!(args.first().map(String::as_str), Some("upgrade"));
+        assert!(contains_pair(args, "--source", "winget"));
+        assert!(contains_pair(args, "--id", "Git.Git"));
+        assert!(!args.iter().any(|arg| arg == "--version"));
+    }
+
+    #[test]
+    fn uninstall_does_not_accept_package_agreements() {
+        let provider = WingetProvider::new(RecordingRunner::default());
+        provider.uninstall(&git_ref()).unwrap();
+
+        let calls = provider.runner.calls.borrow();
+        let args = &calls[0].args;
+        assert_eq!(args.first().map(String::as_str), Some("uninstall"));
+        assert!(args.iter().any(|arg| arg == "--exact"));
+        assert!(!args.iter().any(|arg| arg == "--accept-package-agreements"));
+        assert!(!args.iter().any(|arg| arg == "--version"));
+        assert_eq!(calls[0].timeout, UNINSTALL_TIMEOUT);
+    }
+
+    #[test]
+    fn invalid_versions_are_rejected_before_winget_runs() {
+        let provider = WingetProvider::new(RecordingRunner::default());
+        assert!(matches!(
+            provider.install(&git_ref(), Some("   ")),
+            Err(ProviderError::InvalidOutput { .. })
+        ));
+        assert!(provider.runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_no_match_exit_code_becomes_not_found() {
+        let provider = WingetProvider::new(RecordingRunner::with_output(CommandOutput {
+            code: Some(NO_MATCH_CODE),
+            stdout: String::new(),
+            stderr: String::new(),
+        }));
+        assert_eq!(
+            provider.install(&git_ref(), None).unwrap_err(),
+            ProviderError::NotFound
+        );
+    }
+
+    #[test]
+    fn capabilities_include_mutations_but_not_unverified_ones() {
+        let provider = provider(FakeRunner::ok(fixture("version"), Some(0)));
+        let capabilities = provider.capabilities();
+        assert!(capabilities.install);
+        assert!(capabilities.update);
+        assert!(capabilities.uninstall);
+        assert!(capabilities.list_installed);
     }
 }

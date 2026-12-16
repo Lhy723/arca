@@ -333,7 +333,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Read-only WinGet community source · no installs"),
+                        .child("WinGet community source · installs not exposed yet"),
                 )
         });
 

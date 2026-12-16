@@ -80,6 +80,19 @@ pub trait PackageProvider {
     fn details(&self, package: &PackageRef) -> ProviderResult<CatalogDetails>;
 
     fn installed(&self) -> ProviderResult<Vec<InstalledInstance>>;
+
+    /// Installs an exact, source-qualified package.
+    ///
+    /// The caller must already hold explicit consent for this target and
+    /// version; the provider never prompts or accepts agreements on its own.
+    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()>;
+
+    /// Updates an exact installed instance to `version`, or to the newest
+    /// version the source offers when `version` is `None`.
+    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()>;
+
+    /// Removes an exact installed instance.
+    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()>;
 }
 
 #[cfg(test)]

@@ -1,0 +1,413 @@
+use arca_core::{
+    Consent, InstalledInstance, JobState, OperationKind, OperationRequest, PackageProvider,
+    PackageRef, ProviderError,
+};
+
+/// Typed service failures. A provider failure during execution is reported as
+/// a failed job outcome; these errors mean the request never ran.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ServiceError {
+    #[error("consent does not cover this exact request")]
+    ConsentRequired,
+    #[error("provider does not support {operation}")]
+    Unsupported { operation: &'static str },
+    #[error("invalid request: {reason}")]
+    InvalidRequest { reason: String },
+    #[error(transparent)]
+    Provider(#[from] ProviderError),
+}
+
+/// The settled result of one operation, reconciled against observed state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobOutcome {
+    pub request: OperationRequest,
+    pub state: JobState,
+    pub observed: Option<InstalledInstance>,
+    pub message: Option<String>,
+}
+
+impl JobOutcome {
+    pub fn succeeded(&self) -> bool {
+        self.state == JobState::Succeeded
+    }
+}
+
+#[derive(Debug)]
+pub struct OperationService<P> {
+    provider: P,
+}
+
+impl<P: PackageProvider> OperationService<P> {
+    pub fn new(provider: P) -> Self {
+        Self { provider }
+    }
+
+    pub fn provider(&self) -> &P {
+        &self.provider
+    }
+
+    /// Validates consent and capability, performs exactly one mutation, then
+    /// reconciles against observed installed state. The provider call blocks;
+    /// callers run this off the UI thread.
+    pub fn execute(
+        &self,
+        request: &OperationRequest,
+        consent: &Consent,
+    ) -> Result<JobOutcome, ServiceError> {
+        let capabilities = self.provider.capabilities();
+        let supported = match request.kind {
+            OperationKind::Install => capabilities.install,
+            OperationKind::Update => capabilities.update,
+            OperationKind::Uninstall => capabilities.uninstall,
+        };
+        if !supported {
+            return Err(ServiceError::Unsupported {
+                operation: request.kind.as_str(),
+            });
+        }
+        if request.target.provider != self.provider.kind() {
+            return Err(ServiceError::InvalidRequest {
+                reason: format!(
+                    "target provider {} does not match service provider {}",
+                    request.target.provider.as_str(),
+                    self.provider.kind().as_str()
+                ),
+            });
+        }
+        if !consent.covers(request) {
+            return Err(ServiceError::ConsentRequired);
+        }
+
+        let before = self.find(&request.target)?;
+        let outcome = match request.kind {
+            OperationKind::Install => self
+                .provider
+                .install(&request.target, request.version.as_deref()),
+            OperationKind::Update => self
+                .provider
+                .update(&request.target, request.version.as_deref()),
+            OperationKind::Uninstall => self.provider.uninstall(&request.target),
+        };
+
+        let (state, message, observed) = match outcome {
+            Ok(()) => match self.provider.installed() {
+                Ok(instances) => {
+                    let after = instances
+                        .into_iter()
+                        .find(|instance| same_identity(&instance.package, &request.target));
+                    match reconcile(request, before.as_ref(), after.as_ref()) {
+                        Ok(message) => (JobState::Succeeded, message, after),
+                        Err(reason) => (JobState::Failed, Some(reason), after),
+                    }
+                }
+                Err(error) => (
+                    JobState::Failed,
+                    Some(format!(
+                        "the operation ran, but installed state could not be verified: {error}"
+                    )),
+                    None,
+                ),
+            },
+            Err(ProviderError::Canceled) => (
+                JobState::Canceled,
+                Some("the operation was canceled".to_owned()),
+                self.observe(&request.target),
+            ),
+            Err(error) => (
+                JobState::Failed,
+                Some(error.to_string()),
+                self.observe(&request.target),
+            ),
+        };
+
+        Ok(JobOutcome {
+            request: request.clone(),
+            state,
+            observed,
+            message,
+        })
+    }
+
+    fn find(&self, target: &PackageRef) -> Result<Option<InstalledInstance>, ProviderError> {
+        Ok(self
+            .provider
+            .installed()?
+            .into_iter()
+            .find(|instance| same_identity(&instance.package, target)))
+    }
+
+    fn observe(&self, target: &PackageRef) -> Option<InstalledInstance> {
+        self.provider.installed().ok().and_then(|instances| {
+            instances
+                .into_iter()
+                .find(|instance| same_identity(&instance.package, target))
+        })
+    }
+}
+
+fn same_identity(candidate: &PackageRef, requested: &PackageRef) -> bool {
+    candidate.provider == requested.provider
+        && candidate.source == requested.source
+        && candidate.id == requested.id
+}
+
+fn reconcile(
+    request: &OperationRequest,
+    before: Option<&InstalledInstance>,
+    after: Option<&InstalledInstance>,
+) -> Result<Option<String>, String> {
+    match request.kind {
+        OperationKind::Install => {
+            let Some(after) = after else {
+                return Err("no installed instance was observed after install".to_owned());
+            };
+            if let Some(expected) = &request.version
+                && &after.installed_version != expected
+            {
+                return Err(format!(
+                    "observed version {} does not match the requested version {expected}",
+                    after.installed_version
+                ));
+            }
+            Ok(Some(format!(
+                "installed version {}",
+                after.installed_version
+            )))
+        }
+        OperationKind::Update => {
+            let Some(before) = before else {
+                return Err("no installed instance matched the update target".to_owned());
+            };
+            let Some(after) = after else {
+                return Err("the update target is no longer observed as installed".to_owned());
+            };
+            if let Some(expected) = &request.version
+                && &after.installed_version != expected
+            {
+                return Err(format!(
+                    "observed version {} does not match the requested version {expected}",
+                    after.installed_version
+                ));
+            }
+            if request.version.is_none() && before.installed_version == after.installed_version {
+                return Err(format!(
+                    "installed version did not change ({})",
+                    after.installed_version
+                ));
+            }
+            Ok(Some(format!(
+                "updated from {} to {}",
+                before.installed_version, after.installed_version
+            )))
+        }
+        OperationKind::Uninstall => match after {
+            Some(after) => Err(format!(
+                "an installed instance is still observed ({})",
+                after.installed_version
+            )),
+            None => Ok(Some("no installed instance remains".to_owned())),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arca_core::fake::FakeProvider;
+    use arca_core::{
+        InstallScope, Ownership, PackageId, ProviderCapabilities, ProviderKind, SourceId,
+    };
+
+    fn mutable_capabilities() -> ProviderCapabilities {
+        ProviderCapabilities {
+            install: true,
+            update: true,
+            uninstall: true,
+            ..ProviderCapabilities::read_only()
+        }
+    }
+
+    fn provider() -> FakeProvider {
+        FakeProvider::new(ProviderKind::Winget).with_capabilities(mutable_capabilities())
+    }
+
+    fn git() -> PackageRef {
+        PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget").unwrap(),
+            PackageId::new("Git.Git").unwrap(),
+        )
+    }
+
+    fn make_request(kind: OperationKind, version: Option<&str>) -> OperationRequest {
+        OperationRequest {
+            kind,
+            target: git(),
+            version: version.map(str::to_owned),
+            scope: InstallScope::Unknown,
+        }
+    }
+
+    fn installed(version: &str) -> InstalledInstance {
+        InstalledInstance {
+            package: git(),
+            installed_version: version.to_owned(),
+            scope: InstallScope::Machine,
+            ownership: Ownership::Observed {
+                provider: ProviderKind::Winget,
+            },
+        }
+    }
+
+    #[test]
+    fn consent_must_cover_the_exact_request() {
+        let service = OperationService::new(provider());
+        let request = make_request(OperationKind::Install, Some("2.56.1.2"));
+        let consent = Consent::grant(&make_request(OperationKind::Install, None));
+
+        assert_eq!(
+            service.execute(&request, &consent).unwrap_err(),
+            ServiceError::ConsentRequired
+        );
+    }
+
+    #[test]
+    fn unsupported_mutations_never_reach_the_provider() {
+        let plain = FakeProvider::new(ProviderKind::Winget);
+        let service = OperationService::new(plain);
+        let request = make_request(OperationKind::Install, None);
+        let consent = Consent::grant(&request);
+
+        assert_eq!(
+            service.execute(&request, &consent).unwrap_err(),
+            ServiceError::Unsupported {
+                operation: "install"
+            }
+        );
+    }
+
+    #[test]
+    fn a_request_for_another_provider_is_rejected() {
+        let service = OperationService::new(provider());
+        let request = OperationRequest {
+            target: PackageRef::new(
+                ProviderKind::Scoop,
+                SourceId::new("main").unwrap(),
+                PackageId::new("git").unwrap(),
+            ),
+            ..make_request(OperationKind::Install, None)
+        };
+        let consent = Consent::grant(&request);
+
+        assert!(matches!(
+            service.execute(&request, &consent).unwrap_err(),
+            ServiceError::InvalidRequest { .. }
+        ));
+    }
+
+    #[test]
+    fn install_succeeds_only_when_an_instance_is_observed() {
+        let service = OperationService::new(provider());
+        let request = make_request(OperationKind::Install, Some("2.56.1.2"));
+        let consent = Consent::grant(&request);
+
+        let outcome = service.execute(&request, &consent).unwrap();
+        assert!(outcome.succeeded());
+        assert_eq!(
+            outcome.observed.as_ref().unwrap().installed_version,
+            "2.56.1.2"
+        );
+        assert_eq!(service.provider().mutations().len(), 1);
+    }
+
+    #[test]
+    fn update_reports_the_observed_version_change() {
+        let service = OperationService::new(provider().with_installed(vec![installed("1.0.0")]));
+        let request = make_request(OperationKind::Update, Some("2.0.0"));
+        let consent = Consent::grant(&request);
+
+        let outcome = service.execute(&request, &consent).unwrap();
+        assert!(outcome.succeeded());
+        assert_eq!(
+            outcome.observed.as_ref().unwrap().installed_version,
+            "2.0.0"
+        );
+        assert_eq!(
+            outcome.message.as_deref(),
+            Some("updated from 1.0.0 to 2.0.0")
+        );
+    }
+
+    #[test]
+    fn an_update_that_changes_nothing_is_not_a_success() {
+        let service = OperationService::new(provider().with_installed(vec![installed("2.0.0")]));
+        let request = make_request(OperationKind::Update, None);
+        let consent = Consent::grant(&request);
+
+        let outcome = service.execute(&request, &consent).unwrap();
+        assert_eq!(outcome.state, JobState::Failed);
+        assert!(
+            outcome
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("did not change")
+        );
+    }
+
+    #[test]
+    fn update_without_an_installed_instance_fails() {
+        let service = OperationService::new(provider());
+        let request = make_request(OperationKind::Update, Some("2.0.0"));
+        let consent = Consent::grant(&request);
+
+        let outcome = service.execute(&request, &consent).unwrap();
+        assert_eq!(outcome.state, JobState::Failed);
+    }
+
+    #[test]
+    fn uninstall_succeeds_only_when_no_instance_remains() {
+        let service = OperationService::new(provider().with_installed(vec![installed("2.0.0")]));
+        let request = make_request(OperationKind::Uninstall, None);
+        let consent = Consent::grant(&request);
+
+        let outcome = service.execute(&request, &consent).unwrap();
+        assert!(outcome.succeeded());
+        assert!(outcome.observed.is_none());
+    }
+
+    #[test]
+    fn canceled_provider_calls_settle_as_canceled() {
+        let service = OperationService::new(provider());
+        service
+            .provider()
+            .fail_next_mutation(ProviderError::Canceled);
+        let request = make_request(OperationKind::Install, None);
+        let consent = Consent::grant(&request);
+
+        let outcome = service.execute(&request, &consent).unwrap();
+        assert_eq!(outcome.state, JobState::Canceled);
+    }
+
+    #[test]
+    fn provider_failures_settle_as_failed_jobs() {
+        let service = OperationService::new(provider());
+        service
+            .provider()
+            .fail_next_mutation(ProviderError::PermissionDenied {
+                reason: "elevation declined".to_owned(),
+            });
+        let request = make_request(OperationKind::Install, None);
+        let consent = Consent::grant(&request);
+
+        let outcome = service.execute(&request, &consent).unwrap();
+        assert_eq!(outcome.state, JobState::Failed);
+        assert!(
+            outcome
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("permission denied")
+        );
+    }
+}

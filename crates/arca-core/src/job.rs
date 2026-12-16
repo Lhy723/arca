@@ -55,6 +55,33 @@ pub struct OperationRequest {
     pub scope: InstallScope,
 }
 
+/// Consent for one concrete request.
+///
+/// The UI constructs this only after showing the exact source, package
+/// identity and version and receiving an explicit confirmation. It is a
+/// record of that decision, not a permission boundary; the service still
+/// revalidates the request and provider capability before executing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Consent {
+    request: OperationRequest,
+}
+
+impl Consent {
+    pub fn grant(request: &OperationRequest) -> Self {
+        Self {
+            request: request.clone(),
+        }
+    }
+
+    pub fn covers(&self, request: &OperationRequest) -> bool {
+        self.request == *request
+    }
+
+    pub fn request(&self) -> &OperationRequest {
+        &self.request
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

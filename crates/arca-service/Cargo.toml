@@ -1,0 +1,15 @@
+[package]
+name = "arca-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Application service: consented operations, job outcomes and reconciliation."
+publish = false
+
+[dependencies]
+arca-core = { path = "../arca-core" }
+thiserror.workspace = true
+
+[lints]
+workspace = true
