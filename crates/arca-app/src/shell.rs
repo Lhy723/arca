@@ -444,7 +444,6 @@ impl Shell {
             shell.apply_closed_window(ClosedWindowMode::Tray, cx);
         }
         window.on_window_should_close(cx, |window, _cx| {
-            eprintln!("should_close: active={}", tray::active());
             if tray::active() {
                 if !tray::hide_main_window() {
                     window.minimize_window();
@@ -1130,10 +1129,8 @@ impl Shell {
             return;
         }
         let mut receiver = None;
-        eprintln!("tray: starting for mode {mode:?}");
         match Tray::start(&mut receiver) {
             Ok(tray) => {
-                eprintln!("tray: started");
                 self.tray = Some(tray);
                 self.settings_note = Some(
                     self.t("Closing the window keeps Arca in the notification area.")
