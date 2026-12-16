@@ -31,8 +31,8 @@ pub(crate) fn current() -> Option<WindowsVersion> {
     use windows::Win32::Foundation::NTSTATUS;
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-    use windows::core::w;
     use windows::core::s;
+    use windows::core::w;
 
     /// The ntdll entry point that reports the real version. Its status is
     /// `>= 0` on success, which is all this needs from it.
