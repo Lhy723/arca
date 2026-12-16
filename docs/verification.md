@@ -90,6 +90,7 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | An interrupted unattended attempt is reconciled from the device | **test** `worker.rs::an_interrupted_attempt_is_reconciled_from_the_device`; the pass writes the attempt to the audit log before calling the manager |
 | Two installations of one package are never guessed between | **test** `operation.rs::two_installations_of_one_package_are_never_guessed_between` |
 | An installed row opens the package it names | **live** 2026-12-17: clicking the text of a Library row and of an Updates row opened that package's detail pane with its installed version and its action; the buttons beside the row keep their own click targets |
+| A row is exposed to assistive technology | **live** 2026-12-17: the Windows accessibility tree of the Library lists 103 `listitem` nodes reading e.g. `7zip.7zip 26.06 · scope unknown · observed by winget`; the Updates rows name the move, e.g. `id installed → offered` |
 | The action stays visible under a long description | **live** 2026-12-17: the `7-Zip` detail pane keeps `Update…` pinned below the scrolling metadata instead of pushing it past the description |
 | Windows 11 x64 | **host** Windows 11 build 26300.10251, 175% scaling; ARM64 and other SKUs **blocked** (no hardware) |
 | High DPI, both languages, keyboard focus | **host** screenshots and UI Automation at 175%; zh-CN and en both exercised in the UI |

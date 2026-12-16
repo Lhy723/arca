@@ -2739,6 +2739,11 @@ impl Shell {
                     .items_center()
                     .gap_3()
                     .cursor_pointer()
+                    .role(Role::ListItem)
+                    .aria_label(format!(
+                        "{} {} · {scope} · {ownership}",
+                        instance.package.id, instance.installed_version
+                    ))
                     .on_click(cx.listener(
                         move |this: &mut Shell,
                               _: &ClickEvent,
@@ -2907,6 +2912,13 @@ impl Shell {
                             .id(format!("update-row-{}", package.id.as_str()))
                             .gap_1()
                             .cursor_pointer()
+                            .role(Role::ListItem)
+                            .aria_label(format!(
+                                "{} {} → {}",
+                                update.instance.package.id,
+                                update.instance.installed_version,
+                                update.available_version
+                            ))
                             .on_click(cx.listener(
                                 move |this: &mut Shell,
                                       _: &ClickEvent,
