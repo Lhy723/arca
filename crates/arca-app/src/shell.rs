@@ -11,7 +11,7 @@ use std::rc::Rc;
 use arca_core::{
     AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, Consent, Decision, IdentityRegistry,
     InstallScope, InstalledInstance, OperationKind, OperationRequest, Ownership, PackageRef,
-    ProviderCapabilities, ProviderHealth, ProviderKind, Selection, UpdateInteractions,
+    ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey, UpdateInteractions,
     UpdateTarget, select,
 };
 use arca_service::{JobOutcome, OperationService};
@@ -371,6 +371,42 @@ impl Shell {
         cx.notify();
     }
 
+    /// Stable key for a per-app source preference: the mapped canonical
+    /// identity when one exists, otherwise the exact source-qualified package.
+    fn override_key(&self, package: &PackageRef) -> String {
+        self.registry
+            .override_key_for(package)
+            .map(|key| key.as_str().to_owned())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}|{}|{}",
+                    package.provider.as_str(),
+                    package.source.as_str(),
+                    package.id.as_str()
+                )
+            })
+    }
+
+    fn prefer_source(&mut self, package: &PackageRef, cx: &mut Context<Self>) {
+        let key = self.override_key(package);
+        if self
+            .preferences
+            .set_per_app_override(&key, SourceKey::of(package))
+            .is_ok()
+        {
+            self.persist_preferences(cx);
+        }
+        cx.notify();
+    }
+
+    fn clear_source_preference(&mut self, package: &PackageRef, cx: &mut Context<Self>) {
+        let key = self.override_key(package);
+        if self.preferences.clear_per_app_override(&key) {
+            self.persist_preferences(cx);
+        }
+        cx.notify();
+    }
+
     /// Opens the detail pane for one result row and loads its source details.
     fn open_details(&mut self, index: usize, cx: &mut Context<Self>) {
         let Catalog::Ready { apps, .. } = &self.catalog else {
@@ -382,11 +418,8 @@ impl Shell {
         let Some(first) = app.refs().first() else {
             return;
         };
-        let per_app = self
-            .registry
-            .override_key_for(first)
-            .and_then(|key| self.preferences.per_app_override(key.as_str()))
-            .cloned();
+        let key = self.override_key(first);
+        let per_app = self.preferences.per_app_override(&key).cloned();
         let package = match select(
             app.refs(),
             self.preferences.source_priority(),
@@ -1370,7 +1403,50 @@ impl Shell {
                     content = content.child(meta_line(theme, "Description", description.clone()));
                 }
 
+                let key = self.override_key(&details.package);
+                let preferred = self.preferences.per_app_override(&key).cloned();
+                let package = details.package.clone();
+                let prefer_package = package.clone();
+                content = content.child(meta_line(
+                    theme,
+                    "Preferred source",
+                    preferred
+                        .as_ref()
+                        .map(|choice| choice.source().as_str().to_owned())
+                        .unwrap_or_else(|| "follows the global priority".to_owned()),
+                ));
+                let mut preference_row = h_flex().gap_2().child(
+                    Button::new("prefer-source")
+                        .ghost()
+                        .small()
+                        .label("Always use this source")
+                        .on_click(cx.listener(
+                            move |this: &mut Shell,
+                                  _: &ClickEvent,
+                                  _: &mut Window,
+                                  cx: &mut Context<Shell>| {
+                                this.prefer_source(&prefer_package, cx);
+                            },
+                        )),
+                );
+                if preferred.is_some() {
+                    preference_row = preference_row.child(
+                        Button::new("clear-source-preference")
+                            .ghost()
+                            .small()
+                            .label("Clear")
+                            .on_click(cx.listener(
+                                move |this: &mut Shell,
+                                      _: &ClickEvent,
+                                      _: &mut Window,
+                                      cx: &mut Context<Shell>| {
+                                    this.clear_source_preference(&package, cx);
+                                },
+                            )),
+                    );
+                }
                 content
+                    .child(preference_row)
                     .child(self.render_detail_action(theme, capabilities, details, cx))
                     .into_any_element()
             }
