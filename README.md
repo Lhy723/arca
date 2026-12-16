@@ -26,7 +26,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-`cargo build --release -p arca-app` produces `target/release/arca-app.exe` (28.6 MB on the verified host, optimized, not compressed or packaged) and renders the same shell as the debug build.
+`cargo build --release -p arca-app` produces `target/release/arca-app.exe` (28.6 MB on the verified host) and renders the same shell as the debug build.
+
+`./scripts/build-msix.ps1` stages that executable with `packaging/AppxManifest.xml` and the tile art, packs `target/msix/Arca.msix` with the SDK's `makeappx` and proves the archive by unpacking it. The package is unsigned: signing needs a certificate whose subject equals the manifest publisher (`CN=Arca Development` by default), so installing it or submitting it to the Store is not validated yet. CI packs and uploads the unsigned artifact to catch manifest or staging breakage.
 
 `cargo run -p xtask -- notices` regenerates `docs/third-party-notices.md` (the transitive dependency inventory with declared license expressions); `--check` fails when it is stale, and CI runs it. The inventory is not a license-text bundle: texts and notices must be collected before distributing binaries.
 

@@ -45,5 +45,16 @@ jobs:
       - name: Build release app
         run: cargo build --release -p arca-app --locked
 
+      - name: Pack unsigned MSIX
+        shell: pwsh
+        run: ./scripts/build-msix.ps1
+
+      - name: Upload unsigned MSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: arca-msix-unsigned
+          path: target/msix/Arca.msix
+          if-no-files-found: error
+
       - name: Check dependency inventory
         run: cargo run -p xtask --locked -- notices --check
