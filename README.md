@@ -4,6 +4,20 @@ Arca is a fast, native Windows application store built in Rust with GPUI Kit. Th
 
 **Status: M1/M2 development build with an early M2A maintenance runtime.** The app is a real client of the WinGet, Microsoft Store and Scoop sources: it searches them concurrently, opens real package metadata, keeps a local inventory, and writes durable maintenance decisions. It is not yet a v0.1 release: WinGet install/update/uninstall and elevation behavior have not been verified in an isolated environment, unattended background updates and Task Scheduler registration are not enabled, and the Microsoft Store contract is search/details only. One consented Scoop install has been run live on the host; see [`docs/SOURCES.md`](docs/SOURCES.md) for what each capability is based on.
 
+## Screenshots
+
+Real windows from the development build on the verified host (Windows 11 x64, 175% scaling, live WinGet/Store/Scoop data). No mock catalog is used in any of them.
+
+| Discover | Library |
+| --- | --- |
+| ![Discover with curated collections and source status](docs/screenshots/discover.png) | ![Library listing 102 WinGet-attributed installations](docs/screenshots/library.png) |
+
+| Updates | Tasks |
+| --- | --- |
+| ![Updates with the current provider state](docs/screenshots/updates.png) | ![Tasks showing durable job history](docs/screenshots/tasks.png) |
+
+![Settings with appearance, window material, source priority, package managers and diagnostics](docs/screenshots/settings.png)
+
 ## Requirements (verified build/toolchain)
 
 - Windows 11 x64 (verified on Windows 11 build 26300.10251, physical host, scaled 175%)
@@ -114,7 +128,7 @@ docs/decisions/         architecture decision records
 docs/SOURCES.md         source capability matrix and verification evidence
 ```
 
-[`SECURITY.md`](SECURITY.md) covers the threat model, private-reporting placeholder and local logging behavior; [`docs/decisions/0010-identity-mappings.md`](docs/decisions/0010-identity-mappings.md) records the identity-mapping decision.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) lists the build/check commands and ground rules; [`SECURITY.md`](SECURITY.md) covers the threat model, private-reporting placeholder and local logging behavior; [`docs/decisions/0010-identity-mappings.md`](docs/decisions/0010-identity-mappings.md) records the identity-mapping decision.
 
 ## License
 
