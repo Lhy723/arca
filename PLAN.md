@@ -1,0 +1,429 @@
+# Arca — Product & Engineering Plan
+
+**Status:** revision 4, 2026-12-16 · Twenty-two maintainer decisions confirmed · Ready to start M0 · Implementation and feasibility remain unverified. The first formal release is called v0.1 provisionally; preview builds are not the formal release.
+
+> Arca — A fast, beautiful, unified app store for Windows.
+> Many software sources, one application library.
+
+This plan defines product scope, architecture, priorities, and testable milestones. `AGENTS.md` defines standing engineering rules. Checkboxes indicate verified work, not planned or simulated features. Amend this plan when the maintainer approves a scope change.
+
+## 1. Product thesis
+
+Windows users should be able to discover, install, update, and remove ordinary desktop software without learning package manager syntax, navigating numerous download pages, or managing several package manager GUIs.
+
+Arca is an independent application store, not a new package manager or a reskin of UniGetUI. Existing package managers remain responsible for their native installation behavior. Arca makes the experience cohesive, transparent, and safe.
+
+### Primary user and jobs
+
+Confirmed audience: both everyday users and developers/power users. Simple mode is the default; advanced mode exposes exact package/source identity, selection, version/scope where supported, diagnostics and source controls. They share the same data, actions and safety rules. Simple mode must not omit material source, permission or consent information. Provide a global simple/advanced mode and contextual advanced options in the same views.
+
+1. Find an application I want, even if I do not know the package identifier.
+2. Understand what it is and where it will come from; install the intended package with confidence.
+3. See applications installed on this computer and manage the ones Arca can reliably identify.
+4. Discover updates and apply them without accidentally installing duplicates or changing package ownership.
+5. Recover from source/network/permission failures and understand which action succeeded or failed.
+
+### Product principles
+
+- Quality references: Arke's visual polish and material design; Argus's GPUI Kit approach; app-store-like discovery rather than a raw package table.
+- Upstream sources and local cache only. No Arca-hosted catalog, mandatory account/backend, advertising, or hidden telemetry. Native source account requirements, if any, remain visible and cannot be bypassed.
+- Windows-first, future macOS/Linux; a portable domain/service boundary and capability-driven providers support later expansion without requiring parallel desktop releases now.
+- Long-term infrastructure: expose the same application services through CLI, documented API and MCP after the first release, under explicit local trust and authorization rules; future users may preauthorize scoped unattended Agent actions.
+- Respect user choice and source trust. Hide technical complexity by default, not important information.
+- Prefer true functionality and measured performance over marketing claims. Security and correctness are release gates.
+
+### Success measures (proposed, not observed)
+
+- A new user can find and install an ordinary supported app without understanding WinGet or Scoop syntax.
+- Each installed/update/uninstall result is tied to an observed package/instance identity and source capability.
+- Users can distinguish missing metadata, unsupported actions, and provider/network failures from “no results.”
+- UI stays responsive during refresh, search, and installation. Measure cold start, first interactive frame, cached search, memory, and idle CPU on a declared Windows reference machine before setting hard release budgets.
+- All scenarios in the MVP verification matrix pass on a real Windows environment before public release.
+
+## 2. Scope and product decisions
+
+| Decision | Baseline | Status |
+|---|---|---|
+| Product name | Arca | Confirmed |
+| Target product | Unified modern application store; long-term software-management infrastructure | Confirmed |
+| Audience | Ordinary and advanced users; simple mode default, advanced mode available | Confirmed |
+| Language / GUI | Rust + GPUI Kit; Arca-owned design tokens and components | Working technical direction; validate in M0 |
+| Target platforms | Windows 11 x64 first; macOS and Linux in future | Confirmed; minimum Windows build TBD |
+| First formal release sources | WinGet community, Scoop, Microsoft Store | Confirmed; eligible free Store apps: install/update/uninstall/inventory, capability constrained |
+| Microsoft Store implementation | `msstore` through documented WinGet interfaces, subject to feasibility | Technical proposal; no full Store parity |
+| Later sources | Chocolatey, curated GitHub Releases, additional OS-native managers | Deferred; not release commitments |
+| Source setup | Detect missing managers, guide one-click official setup with explicit authorization | Confirmed |
+| Catalog data | Existing upstream sources plus local cache; no hosted Arca catalog | Confirmed |
+| App source choice | WinGet community > Microsoft Store > Scoop by default; configurable global priority and per-app overrides | Confirmed; exact fallback UX to validate |
+| Identity mapping | Bundled community mapping registry plus user local overrides; no hosted service | Confirmed |
+| Discovery | Categories, search, community-maintained bundled curated collections; popularity only from verifiable upstream data | Confirmed; actual evidence availability to validate |
+| Language | English and Simplified Chinese | Confirmed |
+| Visual identity | Arke-inspired native minimal design and Acrylic; solid fallback | Confirmed; platform feasibility to test |
+| Project license | AGPL-3.0-only | Confirmed |
+| Long-term interfaces | CLI, documented API, MCP over shared services | Confirmed direction; delivery order and transport TBD |
+| Software updates | Automatic installation off by default; opt-in global policy, time windows, per-app overrides/exclusions; skip interactive updates | Confirmed |
+| Closed-window updates | User-selectable tray background mode or Windows Task Scheduler mode; both supported | Confirmed; registration, lifecycle and coordination details to validate in M2A |
+| Future Agent permissions | User-preauthorized scoped unattended execution | Confirmed; protocol and grant implementation deferred |
+
+### MVP release (v0.1) — included
+
+- Native GPUI Kit application shell with Discover/Search, Library/Updates, Tasks, and Settings/Sources; simple mode default and advanced controls available.
+- WinGet community, Scoop and Microsoft Store: source detection/health, discover/search, available package details and authorized installation of eligible packages; inventory, update and uninstall for verified supported cases. The eligible-free-app Store contract includes install/update/uninstall and observed inventory within verified provider capabilities; document the exact matrix in M0 and demonstrate it before formal release; a disabled placeholder is not a completed integration.
+- Missing-manager onboarding: user-approved one-click initiation of safe official setup, progress or external handoff as appropriate, re-probe and actionable recovery; no silent system modifications.
+- A unified result view with conservative grouping of verified equivalent apps, bundled community mappings and user-defined local overrides; unverified matches remain distinct. Per-source identity and selection are visible, with default order WinGet community > Microsoft Store > Scoop, configurable global ranking and per-app overrides. Source mismatch never causes automatic migration.
+- Details view with available metadata (name, source, publisher, version, description, homepage, license when supplied, appropriate icon/fallback). Never require complete rich metadata to ship.
+- Local cache, refresh and offline/error states, task queue/status, safe diagnostics and post-operation inventory refresh.
+- Source-backed discovery with categories, search, community-maintained local curated collections and popular apps only where verifiable upstream popularity evidence exists; omit unsupported rankings rather than relabel editorial selections as popularity. No hosted metadata service.
+- Global automatic installation off by default; explicit opt-in, maintenance time windows, per-app overrides/exclusions, skip interactive updates, trusted exact-owner routing, audit history and safe reconciliation. Support both tray background mode and Windows Task Scheduler mode for closed-window updates, selected by the user. Verify lifecycle in M2A; do not confuse updating managed software with updating Arca itself.
+- Basic settings, keyboard interactions, English and Simplified Chinese localization, light/dark/system themes, genuine Acrylic on supported Windows with solid fallback, high-DPI verification, and a native distribution artifact.
+
+### Explicitly out of MVP
+
+Full Microsoft Store replacement, paid/entitlement handling unless explicitly approved, Chocolatey, arbitrary GitHub release installer execution, ratings/reviews, Arca accounts, cloud sync, personalized recommendation algorithms, paid features, full download engine, custom dependency resolver, general-purpose background daemon, unattended new software installation (future authorized Agent access is deferred), Arca self-update, extension system, exhaustive cross-source matching, automated rollback, and a new hosted package repository. A minimal opt-in tray and Task Scheduler updater lifecycle is in scope for managed-software automatic updates; a public CLI/API/MCP and general-purpose daemon remain out of scope. macOS/Linux builds and public CLI/API/MCP delivery are deferred from this first release, but their architectural boundaries are required. No promises of universal discovery or management of every manually installed Windows app.
+
+If an individual package or optional operation is unsupported, expose that state honestly. A missing required source or unverified minimum source workflow blocks the first formal release; changing that scope requires explicit maintainer approval. Incomplete preview builds must be labeled as previews and list limitations.
+
+## 3. Product experience
+
+### Navigation and key workflows
+
+| Surface | MVP behavior |
+|---|---|
+| Discover / Search | Categories, popularity only with verifiable upstream evidence, bundled community-curated collections, search by name/ID/description; source/category filters, responsive result list/cards; source status and empty/error/offline states |
+| Application detail | Name, real available metadata, candidate source/versions, primary install action, source/permission information, change to update/uninstall when supported |
+| Library | Installed inventory; distinguish managed, recognized, ambiguous, unmanaged; filter installed/updates; review global and per-app automatic-update policies and skip reasons; never offer unsupported actions |
+| Tasks | Queued/running/completed/failed/canceled operations; truthful progress, logs, retries only when safe, reconciliation, and cancellation when supported |
+| Settings / Sources | Provider health/version, configured sources, consented guided setup, refresh controls, source priority, mapping overrides, automatic-update policy, theme/material, language, simple/advanced mode and local data/diagnostics |
+
+Primary journey: launch → search → choose result → review source and action → confirm where required → observe task → refresh library → see verified outcome. If a provider is missing or unavailable, show a specific recovery path and preserve other providers' functionality. A search failure is not an empty catalog. If an exact app has more than one eligible offering, show its provenance and differences; show the selected source using the configured global priority and per-app override, with explicit per-action selection available; never substitute an unavailable explicit override silently.
+
+### Simple and advanced presentation
+
+| Concern | Simple (default) | Advanced |
+|---|---|---|
+| Browse and search | Application-first cards/list; meaningful source indicators; minimal controls | Exact offerings, IDs, source/bucket filters, versions and architecture/scope where known |
+| Install | One clear action after source selection/consent; missing-manager setup guidance | Source/variant selection and supported native options; no arbitrary shell input |
+| Library and updates | Human-readable installed/update status; exceptions actionable | Installed instance/ownership evidence, source-specific version and operation diagnostics |
+| Safety | Required source, terms, risk and permissions visible | Same policy; no bypass or higher privileges merely by enabling advanced mode |
+
+The mode affects presentation, not access to trust rules or job semantics. Do not create two separate catalog engines.
+
+### Visual system direction
+
+Arca should be recognizable on its own. Use a compact native window with sidebar navigation, a prominent search input, a consistent card/detail system, clear primary actions, and a restrained task indicator. Draw controls using GPUI Kit with a small semantic theme and reusable Arca-specific components. Avoid copying reference project layouts pixel-for-pixel.
+
+Genuine Windows Acrylic is required on the supported Windows/material configuration for the first formal release. Start with a working solid material, then verify upstream support or implement a narrowly scoped Windows platform adaptation; Mica is an optional additional material. Distinguish sidebar/frame from higher-opacity content surfaces, respect system transparency/high-contrast/reduced-motion preferences, and verify actual text legibility, keyboard focus and inactive-window behavior. The solid fallback is required on unsupported or disabled systems. Use Arke as inspiration, not a pixel-for-pixel clone. Detailed typography, navigation layout, materials and assets are reviewed by the maintainer in M3.
+
+## 4. Architecture
+
+### Dependency boundaries
+
+```text
+GPUI Kit / Arca UI
+        | actions, view state
+        v
+Application services
+  catalog | library | operations | consent
+        |                 |
+        v                 v
+Pure domain core       Provider ports
+                       |          |
+                WinGet transport    Scoop
+                /              \       |
+        community source     msstore   |
+                  \             |     /
+                  Windows platform ports
+
+Services <-> local persistence/cache (through interfaces)
+```
+
+Suggested initial workspace (names/boundaries may be refined by the spike; no empty crates):
+
+```text
+arca/
+  AGENTS.md
+  PLAN.md
+  Cargo.toml
+  Cargo.lock
+  crates/
+    arca-core/       # models, provider contracts, matching and job logic
+    arca-providers/  # WinGet community, msstore, Scoop; isolated platform bridge
+    arca-app/        # services, GPUI entry, views and design system
+  assets/
+  locales/
+  docs/
+    decisions/      # concise ADRs when a material decision is made
+  tests/
+  .github/workflows/
+```
+
+Extract `arca-ui`, `arca-platform`, `arca-store` or additional crates only when reusable/testable boundaries emerge. Do not build a plugin framework first. Keep core models and application-service contracts OS-neutral; use platform-specific modules, conditional dependencies and capability discovery rather than Windows assumptions in public contracts. Add portable tests for domain/service logic; validate GPUI, provider behavior, and packaging separately on each future OS.
+
+### Long-term interface boundary
+
+```text
+GPUI desktop now       CLI later       API client later       MCP server later
+     |                     |                  |                     |
+     +---------------------+------------------+---------------------+
+                                   |
+                        Application service contract
+                 typed queries | typed mutations | job events
+                                   |
+                    consent / trust / identity / reconciliation
+                                   |
+                  OS-specific providers and local persistence
+```
+
+For the first release, keep typed query/mutation interfaces and stable operation IDs independent of transport. The desktop and a narrowly scoped internal scheduled runner may share the same application services and durable state without a public API; use only the coordination mechanism justified by M2A. Do not commit to REST, gRPC, public IPC, HTTP, a general daemon, network binding, or a public transport schema prematurely. Future interfaces must use the same authorization and operation contracts, expose read-only vs mutating capabilities, and support user-issued preauthorization for bounded unattended actions. Grants must be revocable, caller-bound, scoped, auditable and revalidated at execution; read access does not imply mutation access. Interactive permissions/terms and OS security still apply. An API/MCP client must not gain arbitrary execution or privilege bypass. Define authentication, caller identity, approval lifecycle, replay protection, and access boundaries in a separate ADR before shipping external mutation access.
+
+### Data ownership and model
+
+| Model | Essential fields / semantics |
+|---|---|
+| Provider / Source | Manager kind, native source ID/bucket, capabilities, health, version, trust/consent state |
+| PackageRef | Provider + source + native package ID; scope/variant/architecture as required |
+| CatalogApp | Canonical display identity, candidate package refs, normalized metadata, provenance, match confidence/evidence |
+| InstalledInstance | Observed identity, installed version, install scope, provider ownership evidence, manageable actions |
+| Operation | Unique job ID, exact target ref and requested action, requested version/scope, status, timestamps, errors, output summary |
+
+Source and package IDs remain intact; do not collapse everything into `app_name`. Normalize source metadata without losing raw provenance. Use authoritative upstream identity and corroborated evidence for conservative grouping; conflicting metadata or versions stay inspectable. Fuzzy name matching is for candidate retrieval, never automatic identity proof. A versioned community-maintained bundled mapping registry and user-defined local mappings are approved. No hosted mapping service or unapproved external feed. Validate exact source-qualified identifiers, evidence, schema, conflicting claims and edition/variant distinctions. User overrides govern grouping, not installation ownership or trust; preserve them independently from source caches. Expose ungroup/undo, conflict diagnostics and mapping provenance. See source-choice and mapping policy below. Keep installed identity and ownership separate from catalog equivalence. A visually grouped app may have several independently installed variants.
+
+### Source choice and mapping policy
+
+- Identity resolution and installation routing are independent: community/user mappings can link display offerings, never declare an installer trusted or transfer an installed instance between managers. Distinct channels, editions and incompatible variants stay distinguishable.
+- Persist global source priority and per-app override; resolve explicit per-action selection > per-app override > global order among eligible offerings. Only new installations use this ranking. Updates/uninstalls target the observed installed instance and verified owner. If multiple instances exist, ask for the exact instance. Factory ordering is WinGet community > Microsoft Store > Scoop. For global priority, propose the next eligible trusted candidate if a higher-ranked source is unavailable and show the exact target before consent. If an explicit action selection or per-app override is unavailable, stop and require visible resolution; do not silently substitute. Record fallback UX and canonical-ID migration in the M2 ADR; use explicit selection if no deterministic safe route exists.
+- Treat mappings as local data, not executable instructions; validate on import/build, reject conflicting assignments or present unresolved conflicts, and record source/evidence/revision. Local override edits can split/merge display groups, must be reversible, and cannot erase underlying offering IDs or silently reroute existing jobs. Community changes arrive through normal reviewed repository contributions/releases, not a mandatory mapping server.
+
+### Local catalog strategy
+
+- Upstream source is authoritative; cache is derivative. Keep source namespace, fetched time, refresh outcome and provenance with each entry. Treat a full catalog snapshot and an on-demand search-result cache differently; never claim complete coverage from partial results.
+- In M0 measure real source enumeration/search support, catalog size, metadata coverage, latency, offline availability and cache size. Choose per-source full indexing, on-demand caching or a hybrid; do not assume the Store offers complete enumeration. Use bounded local indexing/refresh, preserving last known good records on temporary failure and clearly labeling stale data.
+- No Arca catalog server, hosted equivalence map, scraped third-party icon service or mandatory remote enrichment. Only use metadata/assets available from configured upstream sources or permitted local system data. Missing icons/descriptions/categories/screenshots use honest fallbacks. Any additional feed or enrichment policy is a scope change. For categories and curated collections, maintain versioned community-reviewed local editorial rules referencing exact source-qualified IDs; validate references, preserve provenance, skip unavailable entries honestly and localize collection labels. Never invent descriptions, statistics, screenshots or rankings. Use only verifiable upstream popularity signals, record metric/source/time and avoid combining incomparable signals into a global rank. If no valid popularity data exists, omit the ranking or show an unavailable state; editorial collections remain explicitly curated. No telemetry-derived or unapproved third-party popularity feed.
+- Choose versioned persistence after the data spike. Separate rebuildable metadata from user preferences, approved local mappings and job records. Use platform-appropriate per-user paths (e.g. Windows Local AppData), not repository-relative paths in production. Expose cache refresh/reset without deleting installed software or user settings.
+
+### Provider integration strategy
+
+- **WinGet:** investigate documented COM API and official PowerShell/CLI options. Validate structured search/details, installed inventory, supported source agreements, process output, native install/update/uninstall results, and behavior when the user lacks App Installer. Choose the smallest reliable route; do not assume JSON support for every CLI action. `msstore` is a distinct WinGet source; do not conflate community package identity with Store product identity.
+- **Scoop:** probe configured installation and buckets, consume local/documented JSON manifest metadata where appropriate, and delegate package operations to Scoop. Verify scope (user/global), script/PowerShell execution, command availability, source/bucket identity, installed versions, and missing manager recovery. Existing buckets are source-specific trust boundaries.
+- **Microsoft Store:** required first-release source, initially via documented WinGet `msstore` integration. Establish what can be searched, installed, observed and managed for eligible apps, including regional/account/terms restrictions, identity (Store product vs installed app), supported installer behavior and provider errors. Test representative eligible free packages on real Windows. The maintainer-approved target is free-app search, details where supplied, authorized install, update, uninstall and observed inventory for eligible packages, with per-package capability gating. Demonstrate representative real update and uninstall workflows as well as install; if no documented supported path exists for a required workflow, escalate for scope approval rather than silently downgrading the contract. No paid purchases, entitlement bypass, account handling or full catalog parity implied. Unsupported mandatory capabilities trigger an ADR and explicit scope decision, not silent removal of the source.
+- All sources: capabilities and typed failures are explicit; independently refreshable and testable; fake providers used for automated tests. Avoid coupling provider schemas to UI. Future OS-native managers use the same proven port, with provider-specific capabilities rather than lowest-common-denominator behavior.
+- **Manager onboarding:** detect missing tools and show the official setup/repair path. Preflight current user, OS and prerequisites; disclose commands/actions, privileges and agreements; require affirmative consent; initiate only validated official setup. Track result and re-probe. If automation is unsafe or unsupported, open the official setup flow with clear instructions, not a downloaded arbitrary script. Do not install an additional manager solely because a search returned an app.
+
+### Operations and safety
+
+State machine sketch: `Queued -> Running -> Succeeded / Failed / Canceled` with explicit waiting-for-consent, interrupted/unknown, and reconciliation states as necessary. Provider exit codes alone are not proof of installed state. Capture safe diagnostics and reconcile observed inventory. Serialize incompatible mutations; do not kill arbitrary installer processes or claim rollback on cancellation. Use indeterminate progress if no reliable metrics are available. Installer interaction/privilege flow belongs to the provider and platform boundary, not UI views. See the non-negotiable security rules in `AGENTS.md`.
+
+### Automatic updates and authorization
+
+- Approved first-release capability: a global automatic-update policy with time windows and per-app overrides/exclusions; automatic installation is disabled by default and requires explicit opt-in. Manual operations continue to work. Offer automatic checking separately from automatic installation. Never treat opting into automatic updates as consent to install new software or accept unrelated agreements.
+- Policy evaluation uses exact installed-instance ownership, trust and provider capability, available version, configured schedule/constraints, and current user authorization. Re-evaluate when queued and immediately before execution; require an active maintenance window and skip unknown owners, untrusted/ambiguous candidates, downgrades, migrations, unsupported silent modes, interactive installer UI, new terms, required UAC prompts or apps needing closure. Surface actionable skip reasons and offer an explicit manual action. Do not keep an automatic operation waiting for an interactive response; if a running installer unexpectedly requires interaction, do not bypass the prompt or terminate it unsafely; surface the exception and reconcile state. Do not force reboot or stop other applications. Retain per-job audit records.
+- Scheduled and foreground tasks share durable job IDs, locking, deduplication and reconciliation. After interruption, re-observe state before any retry; never promise transactional rollback. Store provider restrictions and UAC remain authoritative.
+- Both tray background operation and Windows Task Scheduler are required, with user selection and explicit consent. Proposed implementation baseline: neither closed-window mode enabled by default; exactly one selected at a time; foreground manual work remains available. Tray mode exposes visible status, quit and disable. Scheduled mode uses a narrowly scoped per-user trigger and internal non-UI worker, without a permanently elevated service or public API. Both share policy, durable jobs, cross-process atomic claiming/locking and reconciliation. Validate exact task registration/removal, mode transitions, sleep/logoff/missed-run semantics, permissions, and cleanup of Arca-owned tasks on disable/uninstall in M2A. Revocation or disabling stops new unattended mutations even if a trigger fires; never silently register startup or run under a more privileged principal. These lifecycle details are implementation proposals, not extra maintainer decisions.
+- Future external clients use the same evaluator plus scoped grants. Grant creation, caller authentication, duration/expiry, revocation, audit, request replay protection, and deny-by-default rules require an ADR and negative tests before releasing CLI/API/MCP mutation access. No external interface in v0.1 unless separately approved.
+
+## 5. Milestones and gates
+
+Implement in sequence, except independent research or isolated tasks. Each phase ends with an executable demonstration and documented check results. No calendar duration commitments yet.
+
+### M0 — Foundation and feasibility
+
+Goal: resolve the risks before building a large UI or repository.
+
+- [x] Record twenty-two confirmed maintainer decisions (D01–D22), including factory source order, evidence-backed discovery, both closed-window updater modes and opt-in update safety. This checkbox documents decisions only, not implementation.
+- [ ] Resolve technical feasibility and the minimum supported Windows 11 build (Q05); document ADRs, source capability limits and release gates. Read-only spikes and reversible workspace/UI foundation work may start immediately. Record any material product gap for maintainer resolution; do not treat an open feasibility item as a reason to delay unrelated work.
+- [x] Establish Rust stable/MSVC workspace and Windows CI; commit compatible dependency lockfile; record exact build/toolchain requirements.
+- [x] Verify GPUI Kit release/API and matching GPUI backend. Build a small native Windows window with sidebar, search input, virtual list example, and theme switching. Test solid background first; prove genuine Acrylic with an independently implemented or approved and license-audited platform patch if necessary. Validate fallback and Windows compatibility.
+- [x] Read-only WinGet spike on real Windows: enumerate configured sources, search an exact known package, retrieve details, inspect inventory; record API options/limitations, locale/encoding, source policy and output behavior. Decide COM vs official structured interface vs narrowly scoped CLI fallback.
+- [ ] Read-only Scoop spike on real Windows: detect existing installation and buckets, read manifests, list installed packages, inspect command behavior; record missing-provider handling and source trust.
+- [x] Read-only `msstore` spike on real Windows: source discovery, exact product search/details, inventory/identity correlation and eligibility/terms/account/region behavior; record supported and unsupported actions without pretending to prove mutations. Compare observed capabilities with the approved free-app lifecycle contract; escalate material gaps for a scope decision.
+- [ ] Verify official guided setup paths for WinGet and Scoop; record prerequisites, explicit consent, elevation and recovery. Keep all real setup mutations confined to an authorized test VM.
+- [ ] Benchmark catalog enumeration/on-demand search and representative metadata coverage across sources; select cache strategy and conservative matching evidence.
+- [x] Document source adapters' capability matrix, chosen integration route, unsafe/elevation boundaries, license choice/third-party notices plan, and release test environment.
+
+**Gate:** actual Windows GUI opens, build/check/test baseline is green, read-only probes for all three source families are documented, and blocking product/compatibility decisions are recorded. If unavailable, mark the associated gate unverified; do not claim phase completion. Include required AGPL-3.0-only license materials before public distribution.
+
+**M0 evidence status (2026-12-16, host Windows 11 build 26300.10251, Rust 1.100.1 MSVC, winget v1.30.320):** workspace builds and all four AGENTS.md checks pass locally; native GPUI Kit window opens and sidebar/search/5,000-row virtual list/theme switch work via `cua-driver`; Solid, Acrylic (`Blurred`) and Mica were visually verified with a patterned backdrop and Solid fallback — no upstream patch needed. CI workflow and `Cargo.lock` are committed; the GitHub Actions run has not been observed yet. WinGet CLI spike and msstore read-only spike are recorded in `docs/decisions/0003-provider-integration.md`; WinGet COM/WinRT structured access (module absent, WinRT type resolution failed) and msstore inventory correlation/eligibility/install semantics remain unverified. **Gate not fully met / phase not complete:** boxes left unchecked are open — minimum supported Windows 11 build Q05 (only build 26300 tested), Scoop live spike (Scoop not installed on host; missing-provider detection and official docs recorded), guided setup VM verification, and Scoop-inclusive catalog benchmark (provisional cache strategy in ADR 0005). No real mutating tests were run.
+
+### M1 — First vertical slice: WinGet
+
+Goal: one real end-to-end workflow from search to verified installation rather than many disconnected screens.
+
+- [ ] Implement core types, provider port, fake provider, and tests; wire app actions to services and a simple shell.
+- [ ] Implement WinGet detection, configured source enumeration, search, details, and initial inventory. Explicitly distinguish provider failure from no results.
+- [ ] Implement one install/update/uninstall workflow through exact package identity, consent, typed jobs, and inventory reconciliation.
+- [ ] Show visible success/failure, indeterminate progress when needed, provider unavailable/offline state, and actionable diagnostics.
+- [ ] Test malformed output, wrong/ambiguous IDs, missing manager, no-network, canceled operation and failure; test actual install/update/uninstall only in an authorized disposable Windows environment.
+
+**Gate:** a known WinGet package can be found, installed, recognized, and removed in a controlled Windows VM; updates are demonstrated with a suitable known fixture/package or explicitly remain unverified. Unit tests pass and no UI blocking is observed.
+
+### M2 — Scoop, Microsoft Store and multi-source catalog
+
+Goal: prove Arca is a unified store rather than a single-manager wrapper.
+
+- [ ] Implement Scoop detection, existing bucket/manifest catalog, details, inventory, supported mutations, and recovery guidance.
+- [ ] Introduce local catalog/persistence with versioned migrations if needed; parallelize read-only refresh safely; cache offline data and keep provenance.
+- [ ] Add versioned bundled community mappings and reversible local overrides; independently implement persisted global source ranking (factory WinGet community > Microsoft Store > Scoop) and per-app overrides, visible unavailable-source handling, ambiguity display, source-specific version handling and tests; prohibit accidental cross-source update/migration.
+- [ ] Implement Microsoft Store through the validated interface, meeting the approved minimum contract for eligible packages; explicitly model unsupported Store actions, terms, account and region failures.
+- [ ] Implement consented guided setup of missing WinGet/Scoop and independent source health/recovery states.
+- [ ] Test both simple and advanced presentation against the same service state and action contracts; ensure the same consent and exact-source routing policy.
+- [ ] Exercise equivalent packages with different source versions and distinct packages with equal names, provider missing, provider failure, custom bucket, duplicate installed instances, and cache invalidation.
+
+**Gate:** WinGet community, Scoop and Microsoft Store each meet their approved capability contract in authorized real Windows smoke tests; guided setup and unavailable-source recovery are verified. Mixed-source results display coherently without unsafe identity merges; operations route to exact sources; existing installs are not silently converted or duplicated. Cache/network failures do not destroy previously observed records. A required missing source blocks the formal release.
+
+### M2A — Automatic update policy and execution
+
+Goal: make opt-in automation safe before polishing it for release; M3 can proceed independently on UI foundations.
+
+- [ ] Document updater lifecycle ADR for both required modes: explicit opt-in, normal-user identity, scheduler principal/triggers, internal worker, mode transitions, missed runs, sleep/logoff, registration cleanup and revocation.
+- [ ] Implement global opt-in (automatic installation off by default), time windows, per-app overrides/exclusions, persistent settings, exact installed-instance routing and policy evaluation; test precedence and changes after queueing.
+- [ ] Implement visible tray background mode with close-to-tray behavior only when selected; expose quit, status and disable.
+- [ ] Implement user-selected Task Scheduler mode with authorized registration, a minimal non-GUI runner, safe task removal and clear unavailable/failed scheduling state; no hidden startup or elevated service.
+- [ ] Add shared schedule/check/apply flow, atomic cross-process job claiming, durable audit records, interactive-skip reasons, restart reconciliation, cancellation and manual-job coordination; no blind retries or new app installation.
+- [ ] Exercise both automatic-update modes in an authorized disposable Windows VM with eligible packages; verify foreground/closed-window execution, mode changes, time-window boundaries, exclusions, missed runs, simultaneous launches, disabled/revoked policy, unavailable provider, unknown ownership, new terms, UAC, app in use, interrupted execution and cleanup on disable/uninstall.
+
+**Gate:** both user-selectable modes work in their documented supported Windows conditions. Eligible opted-in updates run within policy windows; interactive or unauthorized cases are skipped with an explanation/manual option; disabling policy prevents new unattended mutations. Concurrent launches do not duplicate work; real update results are reconciled with inventory and registrations are cleaned up as documented. No permanent elevated service or hidden startup registration.
+
+### M3 — Product UX and visual quality
+
+Goal: make core workflows feel like a real application store, not a developer tool.
+
+- [ ] Implement polished Discover/Search, application detail, Library/Updates, Tasks, and Settings/Sources; use real metadata and clear missing-data fallbacks. Build categories, evidence-backed popular-app presentation (omit or clearly mark unavailable if no valid upstream signal), and bundled community-maintained curated collections referencing real packages; validate source IDs, provenance and honest empty states.
+- [ ] Refine Arca's original typography, spacing, icons, cards, sidebar, theme and motion system; use tested GPUI Kit components and reusable custom views.
+- [ ] Implement genuine Acrylic for supported Windows through verified GPUI/platform support; provide solid fallback and optionally Mica. Verify varied backgrounds, light/dark text, inactive windows and transparency/accessibility settings.
+- [ ] Complete simple/advanced presentation, including global mode, contextual advanced options, mapping/source-priority settings and automatic-update policy UI, source visibility and consistent confirmation behavior; verify normal users need no package-manager syntax.
+- [ ] Verify keyboard/focus, both en and zh-CN localization, high DPI, loading/empty/error/permission/cancel states and real progress behavior.
+- [ ] Measure cached search, startup, peak/idle memory, idle CPU and rendering responsiveness on documented Windows hardware; address measured regressions.
+
+**Gate:** manual workflow review on Windows at multiple DPI scales and themes; no fake data in production; UI remains responsive under refresh/jobs; visual and accessibility limitations are documented. Maintainer signs off on the look and feel.
+
+### M4 — v0.1 release candidate
+
+Goal: deliver a reproducible, safe, installable Windows desktop application.
+
+- [ ] Windows CI runs fmt/check/clippy/test with pinned dependencies; test clean checkout builds and packaged executable smoke launch.
+- [ ] Complete verification matrix and security review, including argument injection, source trust, setup consent, Store eligibility/terms, incorrect identity, cancellation, persistence/recovery, and redacted diagnostics. Verify all three source contracts and supported Windows configurations.
+- [ ] Select and verify distribution/installer strategy; ensure clean installation/removal of Arca itself, package integrity and third-party notices. Document unsigned/signing limitations and do not bypass Windows security warnings.
+- [ ] Write README, screenshots of real app, supported source/capability table, setup, known limitations, contribution and security reporting guidance.
+- [ ] Publish only on maintainer approval, with reproducible build and release metadata. No automatic self-update of Arca itself until its signature/trust model is separately validated; managed-software automatic updates are in scope and must pass M2A.
+
+**Gate:** installable Windows artifact, repeatable acceptance tests on a clean supported Windows VM, AGPL license and corresponding-source/third-party notices obligations met, all three required source contracts satisfied, M2A automatic-update gate passed, discovery and localization verified, native Acrylic/fallback verified, no known release-blocking security/data-integrity defect. Missing test infrastructure means release gate remains open.
+
+## 6. Verification matrix
+
+| Scenario | Required result | Method |
+|---|---|---|
+| No WinGet / no Scoop | Available sources still work; explicit one-click official setup where supported, cancellation/failure recovery and re-probe; no unauthorized setup | Fake provider + clean VM |
+| `msstore` unavailable / restricted | Independent source health, actionable eligibility/terms/account/region state; no bypass or fake success | Fixtures + Windows smoke |
+| Eligible Store app | Eligible free-app search/install/update/uninstall and inventory verified using representative packages; unsupported actions gated | Authorized VM |
+| Simple / advanced | Same application/job data, exact target and consent policy; advanced mode changes presentation only | Service + GUI tests |
+| Search and provider timeout | Distinguish timeout/error from empty results; ignore stale query results | Automated tests + Windows smoke |
+| Cache and offline launch | Show cached data with freshness/coverage indicator; no cache corruption on failed refresh or external metadata dependency | Integration test |
+| Same app in two sources | Group only with sufficient evidence; choose exact offering | Matching fixtures + manual review |
+| Mapping override / conflicting mapping | User override is inspectable, reversible, survives cache refresh, and never changes trust or ownership; conflict cannot misroute mutation | Unit/integration tests |
+| Global priority / per-app override | Fresh-install factory order WinGet community > Microsoft Store > Scoop; explicit target > app override > global priority; unavailable override requires resolution; existing instance not migrated | Service tests + GUI |
+| Automatic updates | Automatic installation disabled by default; opt-in, time windows and overrides/exclusions honored, exact owner, policy rechecked; interactive/unsafe jobs skip with reason; no new unattended mutations after revocation | Fake provider + authorized VM |
+| Tray / scheduled updates | Both modes work when selected; closed-window behavior explicit; concurrent desktop/tray/worker runs never duplicate mutation; safe cleanup on disable/uninstall and restart reconciliation | Authorized Windows VM |
+| Discovery / localization | Categories, community-curated local collections, search and verifiable upstream popularity only; missing evidence never becomes a fabricated ranking; real offerings, en/zh-CN | Fixture + Windows GUI |
+| Same display name, different apps | Remain distinct; no wrong installer target | Unit tests |
+| Existing/manual installation | Show observed state, no invented ownership; disable unknown actions | Fixtures + VM |
+| Update/version ambiguity | No generic SemVer assumption or unintended downgrade/migration | Unit/integration tests |
+| Install/update/uninstall success | Correct source and target; verify observed inventory and show result | Authorized disposable VM |
+| Failure/permission/terms | Honest error, safe recovery; no silent acceptance or escalation | Fake provider + VM |
+| Cancellation / interrupted job | Best-effort or unavailable as reported; reconcile next state; no false rollback | State-machine tests + VM |
+| Malicious metadata/arguments | No shell injection, arbitrary commands, or silent trust promotion | Negative tests/code review |
+| UI + accessibility | Keyboard/focus, theme, DPI, true Acrylic on supported configuration, readable solid fallback, OS preferences; real data | Windows screenshots/manual |
+| Portable core | Pure logic builds/tests without Windows UI/COM; OS-specific behavior is gated, no claim of shipped macOS/Linux | Portable CI where feasible |
+| Release artifact | Clean install/launch/remove; no unexpected host changes | Clean VM |
+
+Record exact OS/tool versions, fixtures, test results and limitations. No test requires installing arbitrary real software on the developer's host.
+
+## 7. Post-MVP opportunities (not commitments)
+
+| Candidate | Prerequisite / risk |
+|---|---|
+| Chocolatey | Proven provider port; trust/privilege model and metadata rights |
+| Curated GitHub Releases | Explicit official repo/asset mapping, architecture/version selection, provenance, verification and user consent; not arbitrary executable discovery |
+| Richer discovery and additional screenshots | Use permitted existing source/local metadata; any additional feed or hosted catalog requires an explicit change of the confirmed local-only policy |
+| Software bundles / migration | Exact package identity, conflict handling, informed actions, portable export without secrets |
+| Rich download UX | Provider exposes progress/control or independent engine has a compelling validated case |
+| CLI / documented API / MCP | Approved long-term goal: shared service contract, stable identity/job IDs, local access/authentication and capability permissions; scoped user preauthorization for unattended mutations, grant revocation/audit and security tests; delivery order TBD |
+| Arca self-update / code signing | Independently verified release signing, upgrade/recovery design and distribution strategy |
+| macOS / Linux and additional architectures | Approved future direction; choose native source adapters, platform capabilities and real OS CI/packaging, not inferred from GPUI cross-platform support |
+
+## 8. Risks and initial backlog
+
+| Risk | Mitigation |
+|---|---|
+| GPUI Windows maturity / upstream churn | Early real Windows spike, compatible dependency pin, supported APIs, minimal audited patches and solid material fallback |
+| WinGet/Scoop output and version drift | Prefer structured interfaces; fixture tests; source capabilities and observed versions; isolate parsers |
+| False package dedup/ownership | Strong identity evidence, provenance, no fuzzy-only auto-merge, no cross-manager mutation by default |
+| Installer/UAC/third-party scripts | Delegate to supported provider operations; safe arguments; informed consent; no bypass; authorized VM testing |
+| Sparse or unlicensed metadata | Honest placeholders, upstream provenance and permitted assets; no central catalog; measure coverage; follow approved local curation and upstream-only popularity policy |
+| Store capability constraints | Read-only spike, approved minimum contract, real eligible-package test, no entitlement/account/region bypass |
+| Background update race / privilege creep | Explicit opt-in, shared job queue and cross-process claims, time windows, policy recheck, revocation, verified tray/Task Scheduler lifecycle and cleanup; never bypass UAC or new terms |
+| Community mappings / rankings | Provenance, schema and conflict checks; reversible overrides; mapping never grants trust; no invented popularity |
+| Windows-native versus portable architecture | Capability-based material and provider ports; portable tests; native Windows implementation first |
+| Overengineering / scope creep | WinGet vertical slice first, three-crate start, explicit MVP exclusions, measurable gates |
+| Competitor assumptions | Compare current UniGetUI and focused tools hands-on; prioritize proven friction rather than claiming they are inferior from screenshots |
+
+### Development kickoff — approved to start M0
+
+Product scope is sufficiently defined by D01–D22. Start development now; no further product questionnaire is required. This does not approve a release, actual software installation on the developer's host, or implementation of deferred interfaces. Start with the following bounded work items and report real evidence:
+
+1. Inspect the current repository, working tree, Rust/MSVC toolchain and Windows test access. Preserve existing files and user changes. If starting on a non-Windows environment, perform portable work and record the missing Windows gate.
+2. Verify compatible GPUI Kit/GPUI versions from upstream, record the dependency rationale, and create the smallest buildable workspace and Windows CI baseline. Commit the lockfile when generated; avoid empty speculative crates.
+3. Build a minimal real native window with solid theme, sidebar, search and virtual-list example. Prove Acrylic separately on actual Windows; document supported builds, fallback and any required audited patch.
+4. Run read-only WinGet community, Scoop and Microsoft Store probes; write a capability matrix and preliminary metadata/identity coverage report. Do not install missing managers or packages on the host during the spike.
+5. Record ADRs for dependency/platform support, provider integration and catalog approach; run the available checks from `AGENTS.md`, record limitations and leave unverified gates unchecked. Escalate only material capability gaps or scope changes.
+6. Once M0 gates pass, implement M1 as a single WinGet end-to-end slice using a fake provider for automated tests and an explicitly authorized disposable Windows VM for real mutations. Do not start M2–M4 or the post-release roadmap in the same bootstrap task.
+
+The maintainer must approve real mutating VM tests, material product scope changes and publication. Exact implementation choices within the approved scope should be evidence-driven and recorded, not blocked on speculative design discussions.
+
+## 9. Maintainer decision log and remaining questions
+
+### Approved on 2026-12-16 (rounds 1–3)
+
+| ID | Decision |
+|---|---|
+| D01 | Serve everyday and advanced users; default simple mode. |
+| D02 | First formal release: WinGet community, Scoop and Microsoft Store. |
+| D03 | Guided one-click missing-manager setup with explicit user authorization. |
+| D04 | Existing upstream software sources and local cache; no hosted Arca catalog. |
+| D05 | Windows first; future macOS and Linux support. |
+| D06 | AGPL-3.0 family license (refined by D18). |
+| D07 | Arke-inspired minimal native UI with Acrylic and solid fallback. |
+| D08 | Long-term software infrastructure exposing CLI, API and MCP. |
+| D09 | First formal release targets Windows 11 x64. |
+| D10 | Configurable global source priority and per-app overrides. |
+| D11 | Community-maintained bundled identity mappings and user-defined local mappings. |
+| D12 | Eligible free Microsoft Store apps: full install/update/uninstall management within verified interface capability. |
+| D13 | Discovery balances categories, popular apps, curated collections and search. |
+| D14 | Global automatic software updates and customizable policies. |
+| D15 | Global simple/advanced switch plus contextual advanced controls. |
+| D16 | First-release languages: Simplified Chinese and English. |
+| D17 | Future AI Agents may execute unattended under specific user-preauthorized permissions. |
+| D18 | SPDX `AGPL-3.0-only`; version 3 only. |
+| D19 | Factory source priority: WinGet community > Microsoft Store > Scoop; configurable and applies to fresh installs, not existing ownership. |
+| D20 | Community-maintained local curated collections; popular-app rankings/signals only from verifiable upstream data. |
+| D21 | Support both tray background operation and Windows Task Scheduler for closed-window automatic updates; user chooses. |
+| D22 | Automatic installation of updates off by default; explicit enablement with time windows, app exclusions and skipping updates that require interaction. |
+
+### Remaining technical decisions (proposals, not approval)
+
+| ID | Question | Proposed working baseline | When blocking |
+|---|---|---|---|
+| Q05 | Minimum Windows 11 build and support policy? | Test maintained Windows 11 x64 builds, require a verified GPUI baseline, document material fallback; do not imply all Windows 11 builds work. | M0 platform matrix |
+| Q06 | First external interface, grant scope/lifetime, local transport and caller authentication? | CLI first, then local API and MCP; deny by default, user-created narrow revocable grants, explicit safe limits, audit and no privileged bypass. | Post-release interface ADR; not a desktop implementation blocker |
+| Q07 | Distribution/installer and signing policy? | Reproducible Windows artifact, document unsigned warning if applicable, no bypass; decide installer format and signing before RC. | M4 |
+
+The first formal release is provisionally labeled v0.1. Technical previews require explicit authorization and must disclose incomplete capabilities. Former Q01–Q04 are resolved by D19–D22. Q05 is a measured M0 compatibility decision; Q06/Q07 can be deferred until their gates. Fallback UX, popularity availability, scheduling mechanics and security details remain implementation work under the approved product policy. No phase is completed by recording these decisions. Start M0 now; advance to M1 after its gate passes. Record answers here or in linked ADRs and update `AGENTS.md` only when standing rules change.
+
+## 10. Research references
+
+- [GPUI Kit](https://github.com/longbridge/gpui-kit), [documentation](https://gpui-kit.com/)
+- [WinGet upstream](https://github.com/microsoft/winget-cli), [official commands](https://learn.microsoft.com/en-us/windows/package-manager/winget/), [source command and configured sources](https://learn.microsoft.com/en-us/windows/package-manager/winget/source)
+- [Scoop upstream](https://github.com/ScoopInstaller/Scoop), [buckets](https://github.com/ScoopInstaller/Scoop/wiki/Buckets)
+- [UniGetUI](https://github.com/Devolutions/UniGetUI) (competitor to evaluate hands-on)
+- [Arke](https://github.com/Koimsurai/Arke), [Argus](https://github.com/Ray-lea/Argus) (quality references, not code dependencies)
+
+References are starting points for version-specific verification. This revision records product decisions; it does not establish implementation, API feasibility, performance, real install results, dependency-license compliance or name availability. All engineering gates remain unverified.
