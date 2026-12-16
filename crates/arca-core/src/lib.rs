@@ -3,6 +3,7 @@
 //! This crate carries no GPUI, shell, filesystem or Windows imports. Providers,
 //! the application layer and tests depend on it; it never depends on them.
 
+mod appearance;
 mod grouping;
 mod job;
 mod language;
@@ -13,6 +14,7 @@ mod update_policy;
 
 pub mod fake;
 
+pub use appearance::Appearance;
 pub use grouping::{CanonicalKey, IdentityRegistry, MappingError};
 pub use job::{Consent, JobState, OperationKind, OperationRequest};
 pub use language::{Language, RELEASE_LANGUAGES};

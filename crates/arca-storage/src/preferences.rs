@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use arca_core::Appearance;
 use arca_core::{
     IdentityRegistry, Language, MaintenanceWindow, PackageId, ProviderKind, SourceId, SourceKey,
     UpdatePolicy, UpdateTarget,
@@ -15,7 +16,7 @@ use thiserror::Error;
 use crate::atomic::write_atomic;
 
 /// Current on-disk preferences schema version.
-pub const PREFERENCES_VERSION: u32 = 4;
+pub const PREFERENCES_VERSION: u32 = 5;
 /// Version of the bundled community mapping registry shipped with this build.
 ///
 /// The registry is intentionally empty: no community-maintained mapping data has
@@ -65,6 +66,7 @@ pub struct Preferences {
     update_policy: UpdatePolicy,
     advanced: bool,
     language: Language,
+    appearance: Appearance,
 }
 
 impl Default for Preferences {
@@ -88,6 +90,7 @@ impl Default for Preferences {
             update_policy: UpdatePolicy::default(),
             advanced: false,
             language: Language::default(),
+            appearance: Appearance::default(),
         }
     }
 }
@@ -128,6 +131,15 @@ impl Preferences {
 
     pub fn set_language(&mut self, language: Language) {
         self.language = language;
+    }
+
+    /// How the interface picks light or dark colors.
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
     }
 
     pub fn per_app_override(&self, key: &str) -> Option<&SourceKey> {
@@ -183,6 +195,7 @@ struct PreferencesFile {
     advanced: bool,
     #[serde(default)]
     language: Option<String>,
+    appearance: Option<String>,
 }
 
 /// Automatic-update policy as stored on disk.
@@ -362,6 +375,13 @@ impl PreferenceStore {
             })?;
             preferences.set_language(language);
         }
+        if let Some(code) = file.appearance {
+            let appearance = Appearance::from_code(&code).ok_or_else(|| StorageError::Corrupt {
+                path: self.path.clone(),
+                reason: format!("unknown appearance {code}"),
+            })?;
+            preferences.set_appearance(appearance);
+        }
         Ok(preferences)
     }
 
@@ -381,6 +401,7 @@ impl PreferenceStore {
                 .collect(),
             advanced: preferences.advanced(),
             language: Some(preferences.language().code().to_owned()),
+            appearance: Some(preferences.appearance().code().to_owned()),
             update_policy: Some(PolicyFile {
                 automatic_install: preferences.update_policy().automatic_install(),
                 window_start_minute: preferences.update_policy().window().start_minute(),
@@ -552,6 +573,29 @@ mod tests {
         preferences.set_advanced(true);
         store(&dir).save(&preferences).expect("save");
         assert!(store(&dir).load().expect("load").advanced());
+    }
+
+    #[test]
+    fn appearance_round_trips_and_rejects_unknown_codes() {
+        let dir = TempDir::new("appearance");
+        let mut preferences = Preferences::default();
+        assert_eq!(preferences.appearance(), Appearance::System);
+        preferences.set_appearance(Appearance::Dark);
+        store(&dir).save(&preferences).expect("save");
+        assert_eq!(
+            store(&dir).load().expect("load").appearance(),
+            Appearance::Dark
+        );
+
+        fs::write(
+            dir.file(),
+            br#"{"version":5,"source_priority":[{"provider":"winget","source":"winget"}],"appearance":"sepia"}"#,
+        )
+        .expect("write");
+        assert!(matches!(
+            store(&dir).load(),
+            Err(StorageError::Corrupt { .. })
+        ));
     }
 
     #[test]

@@ -10,10 +10,10 @@ use std::rc::Rc;
 
 use crate::i18n;
 use arca_core::{
-    AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, Consent, Decision, IdentityRegistry,
-    InstallScope, InstalledInstance, Language, OperationKind, OperationRequest, Ownership,
-    PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey,
-    UpdateInteractions, UpdateTarget, select,
+    Appearance, AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, Consent, Decision,
+    IdentityRegistry, InstallScope, InstalledInstance, Language, OperationKind, OperationRequest,
+    Ownership, PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind, Selection,
+    SourceKey, UpdateInteractions, UpdateTarget, select,
 };
 use arca_runtime::{AuditRecord, PassPaths};
 use arca_service::{JobOutcome, OperationService};
@@ -223,6 +223,10 @@ pub(crate) struct Shell {
     settings_note: Option<String>,
     /// Preferred interface language, loaded from preferences.
     language: Language,
+    /// How light or dark colors are chosen.
+    appearance: Appearance,
+    /// Keeps the Windows app-theme observer alive while the shell exists.
+    _appearance_observer: Option<Subscription>,
 }
 
 impl Shell {
@@ -263,6 +267,15 @@ impl Shell {
             ),
         };
         let language = preferences.language();
+        let appearance = preferences.appearance();
+        let dark = match appearance {
+            Appearance::Dark => true,
+            Appearance::Light => false,
+            Appearance::System => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+        };
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("WinGet · Store · Scoop"));
         let subscription = cx.subscribe(
             &search,
@@ -279,7 +292,7 @@ impl Shell {
         let mut shell = Self {
             section: Section::Discover,
             collapsed: false,
-            dark: false,
+            dark,
             material: Material::Solid,
             search,
             _search_subscription: subscription,
@@ -306,7 +319,26 @@ impl Shell {
             pass_note: None,
             settings_note: None,
             language,
+            appearance,
+            _appearance_observer: None,
         };
+        Theme::change(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            None,
+            cx,
+        );
+        let weak = cx.entity().downgrade();
+        shell._appearance_observer = Some(window.observe_window_appearance(move |window, cx| {
+            let _ = weak.update(cx, |this: &mut Shell, cx| {
+                if this.appearance == Appearance::System {
+                    this.apply_appearance(window, cx);
+                }
+            });
+        }));
         shell.search.update(cx, |state, cx| state.focus(window, cx));
         if let Some(warning) = collections_warning {
             shell.cache_warning = Some(match shell.cache_warning.take() {
@@ -742,23 +774,78 @@ impl Shell {
         .detach();
     }
 
-    fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dark == dark {
-            return;
-        }
-        self.dark = dark;
-        let mode = if dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
+    fn apply_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = match self.appearance {
+            Appearance::Dark => true,
+            Appearance::Light => false,
+            Appearance::System => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
         };
-        Theme::change(mode, None, cx);
-        self.apply_surface_tint(window, cx);
+        let changed = self.dark != dark;
+        self.dark = dark;
+        if changed {
+            Theme::change(
+                if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                None,
+                cx,
+            );
+            self.apply_surface_tint(window, cx);
+        }
         cx.notify();
     }
 
+    fn set_appearance(
+        &mut self,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.appearance == appearance {
+            return;
+        }
+        self.appearance = appearance;
+        self.preferences.set_appearance(appearance);
+        self.persist_preferences(cx);
+        self.apply_appearance(window, cx);
+    }
+
+    fn appearance_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        choice: Appearance,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let active = self.appearance == choice;
+        let mut button = Button::new(id).small().label(self.t(label));
+        if active {
+            button = button.primary();
+        } else {
+            button = button.ghost();
+        }
+        button.on_click(cx.listener(
+            move |this: &mut Shell,
+                  _: &ClickEvent,
+                  window: &mut Window,
+                  cx: &mut Context<Shell>| {
+                this.set_appearance(choice, window, cx);
+            },
+        ))
+    }
+
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_dark(!self.dark, window, cx);
+        let next = if self.dark {
+            Appearance::Light
+        } else {
+            Appearance::Dark
+        };
+        self.set_appearance(next, window, cx);
     }
 
     fn set_material(&mut self, material: Material, window: &mut Window, cx: &mut Context<Self>) {
@@ -831,18 +918,30 @@ impl Shell {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(self.t("Dark theme")),
+                                .child(self.t("Appearance")),
                         )
-                        .child(Switch::new("dark-theme").checked(self.dark).on_change(
-                            cx.listener(
-                                |this: &mut Shell,
-                                 checked: &bool,
-                                 window: &mut Window,
-                                 cx: &mut Context<Shell>| {
-                                    this.set_dark(*checked, window, cx);
-                                },
-                            ),
-                        )),
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .child(self.appearance_button(
+                                    "appearance-system",
+                                    "System",
+                                    Appearance::System,
+                                    cx,
+                                ))
+                                .child(self.appearance_button(
+                                    "appearance-light",
+                                    "Light",
+                                    Appearance::Light,
+                                    cx,
+                                ))
+                                .child(self.appearance_button(
+                                    "appearance-dark",
+                                    "Dark",
+                                    Appearance::Dark,
+                                    cx,
+                                )),
+                        ),
                 )
                 .child(
                     v_flex()
