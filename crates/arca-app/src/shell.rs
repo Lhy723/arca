@@ -885,6 +885,12 @@ impl Shell {
             .detach();
     }
 
+    fn set_advanced_mode(&mut self, advanced: bool, cx: &mut Context<Self>) {
+        self.preferences.set_advanced(advanced);
+        self.persist_preferences(cx);
+        cx.notify();
+    }
+
     fn persist_cache(&self, cx: &mut Context<Self>) {
         let Some(store) = self.cache_store.clone() else {
             return;
@@ -1093,11 +1099,26 @@ impl Shell {
     fn row_element(
         app: &CatalogApp,
         index: usize,
+        advanced: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let package = &app.refs()[0];
         let version = app.version().unwrap_or("version unknown");
+        let detail = if advanced {
+            let origin = if package.provider.as_str() == package.source.as_str() {
+                package.source.as_str().to_owned()
+            } else {
+                format!(
+                    "{} via {}",
+                    package.source,
+                    provider_label(package.provider)
+                )
+            };
+            format!("{} · {version} · {origin}", package.id)
+        } else {
+            format!("{version} · {}", package.source)
+        };
         h_flex()
             .w_full()
             .h(px(catalog::ROW_HEIGHT))
@@ -1132,7 +1153,7 @@ impl Shell {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} · {version} · {}", package.id, package.source)),
+                            .child(detail),
                     ),
             )
     }
@@ -1497,6 +1518,13 @@ impl Shell {
                             .unwrap_or_else(|| "not reported by the source".to_owned()),
                     ));
 
+                if self.preferences.advanced() {
+                    content = content.child(meta_line(
+                        theme,
+                        "Provider",
+                        provider_label(details.package.provider).to_owned(),
+                    ));
+                }
                 if let Some(publisher) = &details.publisher {
                     content = content.child(meta_line(theme, "Publisher", publisher.clone()));
                 }
@@ -1999,6 +2027,34 @@ impl Shell {
                 );
                 panel = panel.child(
                     div()
+                        .pt_4()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Interface"),
+                );
+                panel = panel.child(
+                    h_flex()
+                        .max_w(px(640.))
+                        .gap_3()
+                        .items_center()
+                        .child(div().text_sm().child(
+                            "Advanced mode — show package ids, providers and exact identity",
+                        ))
+                        .child(
+                            Switch::new("advanced-mode")
+                                .checked(self.preferences.advanced())
+                                .on_change(cx.listener(
+                                    |this: &mut Shell,
+                                     checked: &bool,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.set_advanced_mode(*checked, cx);
+                                    },
+                                )),
+                        ),
+                );
+                panel = panel.child(
+                    div()
                         .max_w(px(640.))
                         .text_xs()
                         .text_color(theme.muted_foreground)
@@ -2050,9 +2106,10 @@ impl Shell {
                             return Vec::new();
                         };
                         let theme = cx.theme().clone();
+                        let advanced = this.preferences.advanced();
                         range
                             .map(|index| {
-                                Shell::row_element(&apps[index], index, &theme, cx)
+                                Shell::row_element(&apps[index], index, advanced, &theme, cx)
                                     .into_any_element()
                             })
                             .collect::<Vec<AnyElement>>()

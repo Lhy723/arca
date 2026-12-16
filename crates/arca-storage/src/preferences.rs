@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::atomic::write_atomic;
 
 /// Current on-disk preferences schema version.
-pub const PREFERENCES_VERSION: u32 = 2;
+pub const PREFERENCES_VERSION: u32 = 3;
 /// Version of the bundled community mapping registry shipped with this build.
 ///
 /// The registry is intentionally empty: no community-maintained mapping data has
@@ -63,6 +63,7 @@ pub struct Preferences {
     source_priority: Vec<SourceKey>,
     per_app: BTreeMap<String, SourceKey>,
     update_policy: UpdatePolicy,
+    advanced: bool,
 }
 
 impl Default for Preferences {
@@ -84,6 +85,7 @@ impl Default for Preferences {
             ],
             per_app: BTreeMap::new(),
             update_policy: UpdatePolicy::default(),
+            advanced: false,
         }
     }
 }
@@ -106,6 +108,15 @@ impl Preferences {
         }
         self.source_priority = priority;
         Ok(())
+    }
+
+    /// Whether the shell shows package ids, providers and other expert detail.
+    pub fn advanced(&self) -> bool {
+        self.advanced
+    }
+
+    pub fn set_advanced(&mut self, advanced: bool) {
+        self.advanced = advanced;
     }
 
     pub fn per_app_override(&self, key: &str) -> Option<&SourceKey> {
@@ -157,6 +168,8 @@ struct PreferencesFile {
     per_app: BTreeMap<String, SourceChoice>,
     #[serde(default)]
     update_policy: Option<PolicyFile>,
+    #[serde(default)]
+    advanced: bool,
 }
 
 /// Automatic-update policy as stored on disk.
@@ -295,6 +308,7 @@ impl PreferenceStore {
                     reason: error.to_string(),
                 })?;
         }
+        let advanced = file.advanced;
         if let Some(policy) = file.update_policy {
             let window =
                 MaintenanceWindow::new(policy.window_start_minute, policy.window_end_minute)
@@ -327,6 +341,7 @@ impl PreferenceStore {
                 });
             }
         }
+        preferences.set_advanced(advanced);
         Ok(preferences)
     }
 
@@ -344,6 +359,7 @@ impl PreferenceStore {
                 .iter()
                 .map(|(key, source)| (key.clone(), SourceChoice::from_key(source)))
                 .collect(),
+            advanced: preferences.advanced(),
             update_policy: Some(PolicyFile {
                 automatic_install: preferences.update_policy().automatic_install(),
                 window_start_minute: preferences.update_policy().window().start_minute(),
@@ -494,6 +510,27 @@ mod tests {
         let loaded = store(&dir).load().expect("load v1");
         assert_eq!(loaded.update_policy(), &UpdatePolicy::default());
         assert!(!loaded.update_policy().automatic_install());
+    }
+
+    #[test]
+    fn version_two_preferences_load_with_advanced_off() {
+        let dir = TempDir::new("v2");
+        fs::write(
+            dir.file(),
+            br#"{"version":2,"source_priority":[{"provider":"winget","source":"winget"}]}"#,
+        )
+        .expect("write");
+        let loaded = store(&dir).load().expect("load v2");
+        assert!(!loaded.advanced());
+    }
+
+    #[test]
+    fn advanced_mode_round_trips() {
+        let dir = TempDir::new("advanced");
+        let mut preferences = Preferences::default();
+        preferences.set_advanced(true);
+        store(&dir).save(&preferences).expect("save");
+        assert!(store(&dir).load().expect("load").advanced());
     }
 
     #[test]
