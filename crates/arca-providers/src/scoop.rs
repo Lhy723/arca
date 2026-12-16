@@ -503,6 +503,65 @@ mod tests {
     }
 
     #[test]
+    fn install_passes_the_package_id_through_the_environment() {
+        let provider = provider(FakeRunner::ok("Installing 'brotli' (1.1.0).\n"));
+        provider.install(&brotli(), None).unwrap();
+        let calls = provider.runner.calls.borrow();
+        let request = &calls[0];
+        assert!(
+            request
+                .env
+                .iter()
+                .any(|(key, value)| { key == "ARCA_SCOOP_COMMAND" && value == "install" })
+        );
+        assert!(
+            request
+                .env
+                .iter()
+                .any(|(key, value)| { key == "ARCA_SCOOP_ARGUMENT" && value == "brotli" })
+        );
+        assert!(request.args.iter().all(|arg| !arg.contains("brotli")));
+        assert_eq!(request.timeout, MUTATE_TIMEOUT);
+    }
+
+    #[test]
+    fn update_and_uninstall_use_their_scoop_commands() {
+        let provider = provider(FakeRunner::ok("done\n"));
+        provider.update(&brotli(), None).unwrap();
+        provider.uninstall(&brotli()).unwrap();
+        let calls = provider.runner.calls.borrow();
+        assert!(
+            calls[0]
+                .env
+                .iter()
+                .any(|(key, value)| key == "ARCA_SCOOP_COMMAND" && value == "update")
+        );
+        assert!(
+            calls[1]
+                .env
+                .iter()
+                .any(|(key, value)| key == "ARCA_SCOOP_COMMAND" && value == "uninstall")
+        );
+    }
+
+    #[test]
+    fn a_pinned_version_is_refused_before_any_command_runs() {
+        let provider = provider(FakeRunner::ok("done\n"));
+        let error = provider.install(&brotli(), Some("1.0.9")).unwrap_err();
+        assert!(matches!(error, ProviderError::Unsupported { .. }));
+        assert!(provider.runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn scoop_advertises_only_the_verified_mutation() {
+        let capabilities = provider(FakeRunner::ok("")).capabilities();
+        assert!(capabilities.install);
+        assert!(!capabilities.update);
+        assert!(!capabilities.uninstall);
+        assert!(!capabilities.check_updates);
+    }
+
+    #[test]
     fn installed_parses_version_and_bucket() {
         let output = "Installed apps:\n\nName  Version  Source  Updated\n----  -------  ------  -------\n\
                       git   2.51.0   main    2026-12-01\n";
