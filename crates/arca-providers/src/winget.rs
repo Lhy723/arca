@@ -250,6 +250,58 @@ fn validate_version(version: Option<&str>) -> ProviderResult<Option<String>> {
     Ok(Some(version.to_owned()))
 }
 
+impl<R: CommandRunner> WingetProvider<R> {
+    /// Reads the rows of a search answer, skipping rows the console cut short.
+    fn apps_from_output(
+        &self,
+        output: &CommandOutput,
+        limit: usize,
+    ) -> ProviderResult<Vec<CatalogApp>> {
+        let rows = parse_table(&output.stdout, &["Name", "Id", "Version"])?;
+        let mut apps = Vec::new();
+        for row in rows {
+            if apps.len() >= limit {
+                break;
+            }
+            // A narrow console can cut a row before its id; that row cannot
+            // identify a package, while later rows remain usable.
+            if is_truncated_row(&row) {
+                continue;
+            }
+            apps.push(self.app_from_row(&row)?);
+        }
+        Ok(apps)
+    }
+
+    /// Searches the tags the source publishes.
+    ///
+    /// WinGet matches the manifest's own tag list, so the answer is the
+    /// source's classification rather than a name or description match. Only
+    /// WinGet publishes tags among the configured sources.
+    pub fn search_tag(&self, tag: &str, limit: usize) -> ProviderResult<Vec<CatalogApp>> {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return Err(ProviderError::InvalidOutput {
+                reason: "search tag must not be empty".to_owned(),
+            });
+        }
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let request = self
+            .source_request("search", QUERY_TIMEOUT)
+            .arg("--tag")
+            .arg(tag);
+        let output = self.run(&request)?;
+        if is_no_match(&output) {
+            return Ok(Vec::new());
+        }
+        require_success(&output)?;
+        self.apps_from_output(&output, limit)
+    }
+}
+
 impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
     fn kind(&self) -> ProviderKind {
         self.kind
@@ -300,21 +352,7 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             return Ok(Vec::new());
         }
         require_success(&output)?;
-
-        let rows = parse_table(&output.stdout, &["Name", "Id", "Version"])?;
-        let mut apps = Vec::new();
-        for row in rows {
-            if apps.len() >= limit {
-                break;
-            }
-            // A narrow console can cut a row before its id; that row cannot
-            // identify a package, while later rows remain usable.
-            if is_truncated_row(&row) {
-                continue;
-            }
-            apps.push(self.app_from_row(&row)?);
-        }
-        Ok(apps)
+        self.apps_from_output(&output, limit)
     }
 
     fn details(&self, package: &PackageRef) -> ProviderResult<CatalogDetails> {
@@ -832,6 +870,9 @@ mod tests {
             "source-list" => include_str!("../tests/fixtures/winget/source-list.txt"),
             "search-git-exact" => include_str!("../tests/fixtures/winget/search-git-exact.txt"),
             "search-none" => include_str!("../tests/fixtures/winget/search-none.txt"),
+            "search-tag-compression" => {
+                include_str!("../tests/fixtures/winget/search-tag-compression.txt")
+            }
             "show-git" => include_str!("../tests/fixtures/winget/show-git.txt"),
             "upgrade-list" => include_str!("../tests/fixtures/winget/upgrade-list.txt"),
             "list-git" => include_str!("../tests/fixtures/winget/list-git.txt"),
@@ -1015,6 +1056,47 @@ OpenCherry Desktop   4nry.OpenCherryDesktop   0.0.1     Tag: git  winget\r
         assert!(matches!(
             provider.updates(),
             Err(ProviderError::Unsupported { .. })
+        ));
+        assert!(provider.runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_tag_search_keeps_the_match_column_out_of_the_version() {
+        let provider = provider(FakeRunner::ok(fixture("search-tag-compression"), Some(0)));
+        let apps = provider.search_tag("compression", 10).unwrap();
+        assert_eq!(apps.len(), 6);
+        let seven_zip = apps
+            .iter()
+            .find(|app| app.refs()[0].id.as_str() == "7zip.7zip")
+            .expect("7-Zip in the tag table");
+        assert_eq!(seven_zip.display_name(), "7-Zip");
+        assert_eq!(seven_zip.version(), Some("26.06"));
+        assert_eq!(seven_zip.refs()[0].source.as_str(), "winget");
+    }
+
+    #[test]
+    fn a_tag_search_asks_the_source_for_that_tag() {
+        let provider = WingetProvider::new(RecordingRunner::with_output(CommandOutput {
+            code: Some(0),
+            stdout: fixture("search-tag-compression").to_owned(),
+            stderr: String::new(),
+        }));
+        provider.search_tag("compression", 10).unwrap();
+
+        let calls = provider.runner.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        let args = &calls[0].args;
+        assert_eq!(args.first().map(String::as_str), Some("search"));
+        assert!(contains_pair(args, "--tag", "compression"));
+        assert!(contains_pair(args, "--source", "winget"));
+    }
+
+    #[test]
+    fn an_empty_tag_is_refused_before_any_process_runs() {
+        let provider = WingetProvider::new(RecordingRunner::default());
+        assert!(matches!(
+            provider.search_tag("   ", 10),
+            Err(ProviderError::InvalidOutput { .. })
         ));
         assert!(provider.runner.calls.borrow().is_empty());
     }

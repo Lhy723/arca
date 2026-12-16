@@ -223,6 +223,29 @@ pub(crate) fn search(query: String, registry: &IdentityRegistry) -> SearchOutcom
     }
 }
 
+/// Searches one of WinGet's own tags.
+///
+/// Only WinGet publishes tags among the configured sources, so this is a
+/// single-source query; its failures are reported the way a search's are.
+pub(crate) fn search_tag(tag: String, registry: &IdentityRegistry) -> SearchOutcome {
+    let result = WingetProvider::new(SystemCommandRunner).search_tag(&tag, SEARCH_LIMIT);
+    let (apps, failures) = match result {
+        Ok(found) => (found, Vec::new()),
+        Err(error) => (
+            Vec::new(),
+            vec![SourceFailure {
+                label: "WinGet",
+                message: error.to_string(),
+            }],
+        ),
+    };
+    SearchOutcome {
+        query: tag,
+        apps: registry.group(apps),
+        failures,
+    }
+}
+
 fn push_unique(apps: &mut Vec<CatalogApp>, incoming: Vec<CatalogApp>) {
     for app in incoming {
         if !apps.iter().any(|held| held.refs() == app.refs()) {

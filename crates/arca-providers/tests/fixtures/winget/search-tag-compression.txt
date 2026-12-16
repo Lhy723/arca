@@ -1,0 +1,8 @@
+Name                          Id                                           Version         Match
+------------------------------------------------------------------------------------------------------------------------------
+360 Zip                       360.360Zip                                   1.0.0.1041      Tag: compression
+7-Zip                         7zip.7zip                                    26.06           Tag: compression
+AxCrypt                       AxCrypt.AxCrypt                              2.1.1693.0      Tag: compression
+Bandizip                      Bandisoft.Bandizip                           8.01            Tag: compression
+WinZip                        Corel.WinZip                                 29.0.16416      Tag: compression
+MRC PDF Kompressor            DanielKreutz.MRCPDFKompressor                4.8.0           Tag: compression

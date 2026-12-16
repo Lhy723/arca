@@ -102,6 +102,13 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Automatic installation: On" => "自动安装：开启",
             "Always use this source" => "始终使用此来源",
             "Curated collections" => "精选合集",
+            "Browse by tag" => "按标签浏览",
+            "Tags come from each package's own manifest. WinGet publishes them; the other sources do not." => {
+                "标签来自每个包自己的清单。WinGet 会发布标签，其他来源不会。"
+            }
+            "{source} · tag: {tag} · {count} packages · the tag comes from the package's own manifest" => {
+                "{source} · 标签：{tag} · {count} 个包 · 标签来自该包自己的清单"
+            }
             "Editorial selections that reference exact, verified package ids. They are not popularity rankings." => {
                 "由编辑挑选并引用经过验证的精确包 ID，并非热度排名。"
             }

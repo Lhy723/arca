@@ -353,6 +353,8 @@ pub(crate) struct Shell {
     collections: Vec<Collection>,
     /// Title of the collection currently shown, if any.
     curated: Option<String>,
+    /// The WinGet tag the current results came from, when they came from one.
+    tag: Option<String>,
     /// Outcome of the last dry maintenance pass started from this window.
     pass_note: Option<String>,
     /// Confirmation shown in Settings after a local maintenance action.
@@ -378,6 +380,18 @@ pub(crate) struct Shell {
     /// The last Task Scheduler outcome, shown beside the mode controls.
     scheduler_note: Option<String>,
 }
+
+/// The tags Discover offers. Each is a classification WinGet publishes in the
+/// manifest of the packages it carries, so a result is the source's own answer
+/// rather than this app's guess.
+const CATEGORY_TAGS: [&str; 6] = [
+    "compression",
+    "development",
+    "terminal",
+    "browser",
+    "media",
+    "security",
+];
 
 impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -513,6 +527,7 @@ impl Shell {
             cache_warning,
             collections,
             curated: None,
+            tag: None,
             pass_note: None,
             settings_note: None,
             language,
@@ -582,6 +597,61 @@ impl Shell {
         .detach();
     }
 
+    /// Turns one of the source's own tags into a results list.
+    ///
+    /// Only WinGet publishes tags, so this is a single-source query; the header
+    /// says where the classification came from instead of implying all three.
+    fn open_tag(&mut self, tag: &'static str, cx: &mut Context<Self>) {
+        self.curated = None;
+        self.tag = Some(tag.to_owned());
+        self.generation += 1;
+        let generation = self.generation;
+        self.catalog = Catalog::Loading {
+            query: tag.to_owned(),
+        };
+        self.item_sizes = catalog::item_sizes(0);
+        cx.notify();
+
+        let registry = self.registry.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { catalog::search_tag(tag.to_owned(), &registry) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if shell.generation != generation {
+                    return;
+                }
+                if !outcome.failures.is_empty() {
+                    shell.catalog = Catalog::Failed {
+                        query: outcome.query,
+                        message: outcome
+                            .failures
+                            .iter()
+                            .map(|failure| format!("{}: {}", failure.label, failure.message))
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    };
+                    cx.notify();
+                    return;
+                }
+                shell.item_sizes = catalog::item_sizes(outcome.apps.len());
+                shell.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                shell.catalog = Catalog::Ready {
+                    query: outcome.query,
+                    apps: outcome.apps,
+                    failures: Vec::new(),
+                    cached_at: None,
+                };
+                shell.refresh_visible();
+                shell.selected = None;
+                shell.item_sizes = catalog::item_sizes(shell.visible.len());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Submits the current query; only the newest submission may update the pane.
     fn search_now(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
@@ -589,6 +659,7 @@ impl Shell {
             return;
         }
         self.curated = None;
+        self.tag = None;
         self.generation += 1;
         let generation = self.generation;
         self.catalog = Catalog::Loading {
@@ -2161,6 +2232,18 @@ impl Shell {
                     failures,
                     cached_at,
                 } => {
+                    if let Some(tag) = &self.tag {
+                        return i18n::fill(
+                            t(
+                                "{source} · tag: {tag} · {count} packages · the tag comes from the package's own manifest",
+                            ),
+                            &[
+                                ("source", &source),
+                                ("tag", tag),
+                                ("count", &apps.len().to_string()),
+                            ],
+                        );
+                    }
                     if let Some(title) = &self.curated {
                         return i18n::fill(
                             t(
@@ -2503,6 +2586,7 @@ impl Shell {
             return;
         }
         self.curated = Some(collection.localized_title(self.language).to_owned());
+        self.tag = None;
         self.generation += 1;
         self.detail = Detail::Closed;
         self.detail_generation += 1;
@@ -2520,15 +2604,56 @@ impl Shell {
     }
 
     fn render_collections(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if self.collections.is_empty() {
-            return empty_pane(
-                theme,
-                self.t("Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed."),
+        let mut tags = h_flex().flex_wrap().gap_2();
+        for tag in CATEGORY_TAGS {
+            tags = tags.child(
+                Button::new(format!("category-{tag}"))
+                    .small()
+                    .label(tag)
+                    .on_click(cx.listener(
+                        move |this: &mut Shell,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Shell>| {
+                            this.open_tag(tag, cx);
+                        },
+                    )),
             );
         }
-        let mut content = v_flex()
-            .gap_3()
-            .p_6()
+        let mut content = v_flex().gap_3().p_6().child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("Browse by tag")),
+                )
+                .child(
+                    div()
+                        .max_w(px(640.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(self.t(
+                            "Tags come from each package's own manifest. WinGet publishes them; the other sources do not.",
+                        )),
+                )
+                .child(tags),
+        );
+        if self.collections.is_empty() {
+            return content
+                .child(
+                    div()
+                        .max_w(px(640.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(self.t(
+                            "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed.",
+                        )),
+                )
+                .into_any_element();
+        }
+        content = content
             .child(
                 div()
                     .text_lg()
