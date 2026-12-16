@@ -20,7 +20,7 @@ Scoop was not installed; no Scoop timings could be measured.
 
 - **WinGet community:** rich. Example `Git.Git` returned version, publisher, publisher/support URLs, moniker, localized description, homepage, license + license URL, copyright, release notes + URL, documentation, localized tags, installer type/URL/SHA256/release date, offline distribution flag.
 - **Microsoft Store:** sparse. Example `9N0DX20HK701` returned publisher, description, category, pricing (`Free`), agreements/terms URLs, store product ID; **version is `Unknown`**, no installer hash/URL. Region/culture affects availability.
-- **Scoop:** unobserved live; manifests are JSON and likely carry version/description/license/homepage fields, but this must be verified in a VM.
+- **Scoop:** desk-verified from official Scoop source and a Main bucket manifest (`7zip.json`): JSON manifests carry version, description, homepage, license {identifier, url}, architecture URLs/SHA256/extract_dir, bin/shortcuts/persist, and embedded pre/post_install/uninstaller PowerShell scripts; installed inventory lives on disk under `<root>\apps\<app>\<version>` with `current\manifest.json`/`scoop-manifest.json` and `scoop-install.json`, plus `scoop export` JSON. Live behavior and timings are unobserved until a VM with Scoop is available.
 
 ## Decision (provisional)
 
@@ -32,5 +32,5 @@ Scoop was not installed; no Scoop timings could be measured.
 ## Evidence gaps before finalizing in M1
 
 - COM/WinRT structured interface availability from Rust; whether it exposes richer Store metadata (version/eligibility) than the CLI.
-- Scoop manifest fields and inventory commands in an authorized VM.
+- Scoop live manifest reading, inventory commands and timings in an authorized VM (only desk spike from official source exists; see ADR 0003).
 - Real catalog size/latency for a structured API (if it supports enumeration) versus on-demand search.
