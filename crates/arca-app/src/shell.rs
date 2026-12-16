@@ -785,6 +785,9 @@ impl Shell {
             let _ = this.update(cx, |shell: &mut Shell, cx| {
                 shell.action = Action::Finished { outcome };
                 shell.library = Library::Idle;
+                // The next Updates/Q visit re-reads the real state instead of
+                // showing a version the operation just changed.
+                shell.updates = Updates::Idle;
                 cx.notify();
             });
         })
