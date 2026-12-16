@@ -1477,6 +1477,84 @@ impl Shell {
                 }
                 panel = panel.child(
                     div()
+                        .pt_4()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Package managers"),
+                );
+                panel = panel.child(
+                    div()
+                        .max_w(px(640.))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            "Arca uses the managers already installed on this device. It \
+                             never installs or repairs one silently: the official steps \
+                             below are yours to run.",
+                        ),
+                );
+                let statuses: Vec<(String, String, String)> = match &self.health {
+                    Health::Probing => vec![("Checking…".to_owned(), String::new(), String::new())],
+                    Health::Known(statuses) => statuses
+                        .iter()
+                        .map(|status| {
+                            let (state, setup) = match &status.health {
+                                ProviderHealth::Ready {
+                                    version: Some(version),
+                                } => (format!("Ready · {version}"), String::new()),
+                                ProviderHealth::Ready { version: None } => {
+                                    ("Ready · version not reported".to_owned(), String::new())
+                                }
+                                ProviderHealth::Missing { guidance } => (
+                                    "Missing".to_owned(),
+                                    format!("{guidance} {}", official_setup(status.label)),
+                                ),
+                                ProviderHealth::Broken { reason } => (
+                                    "Broken".to_owned(),
+                                    format!("{reason} {}", official_setup(status.label)),
+                                ),
+                            };
+                            (status.label.to_owned(), state, setup)
+                        })
+                        .collect(),
+                };
+                for (label, state, setup) in statuses {
+                    let mut row = v_flex().max_w(px(640.)).gap_1().child(
+                        h_flex().gap_3().child(div().text_sm().child(label)).child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(state),
+                        ),
+                    );
+                    if !setup.is_empty() {
+                        row = row.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(setup),
+                        );
+                    }
+                    panel = panel.child(row);
+                }
+                panel = panel.child(
+                    Button::new("reprobe-sources")
+                        .ghost()
+                        .small()
+                        .label("Check again")
+                        .on_click(cx.listener(
+                            |this: &mut Shell,
+                             _: &ClickEvent,
+                             _: &mut Window,
+                             cx: &mut Context<Shell>| {
+                                this.health = Health::Probing;
+                                this.probe_source(cx);
+                                cx.notify();
+                            },
+                        )),
+                );
+                panel = panel.child(
+                    div()
                         .max_w(px(640.))
                         .text_xs()
                         .text_color(theme.muted_foreground)
@@ -1550,6 +1628,18 @@ impl Shell {
                 "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed.",
             ),
         }
+    }
+}
+
+/// Official, documented recovery path for one package manager.
+fn official_setup(label: &str) -> &'static str {
+    match label {
+        "WinGet" | "Store" => "Install App Installer from Microsoft Store (product 9NBLGGH4NNS1).",
+        "Scoop" => {
+            "Official per-user setup: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; \
+             irm get.scoop.sh | iex"
+        }
+        _ => "",
     }
 }
 
