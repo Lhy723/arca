@@ -542,10 +542,11 @@ fn outputs_contain(output: &CommandOutput, marker: &str) -> bool {
 }
 
 fn is_no_match(output: &CommandOutput) -> bool {
-    output.code == Some(NO_MATCH_CODE)
-        || output
-            .stdout
-            .contains("No package found matching input criteria.")
+    output.code == Some(NO_MATCH_CODE) || outputs_contain(output, NO_PACKAGE_MARKER)
+}
+
+fn is_empty_inventory(output: &CommandOutput) -> bool {
+    output.code == Some(NO_MATCH_CODE) || outputs_contain(output, NO_INSTALLED_PACKAGE_PREFIX)
 }
 
 fn has_no_updates(output: &CommandOutput) -> bool {
