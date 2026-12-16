@@ -2,7 +2,7 @@
 
 Arca is a fast, native Windows application store built in Rust with GPUI Kit. The product mission, confirmed decisions (D01–D22), architecture rules and milestone plan live in [`AGENTS.md`](AGENTS.md) and [`PLAN.md`](PLAN.md). Source capability evidence is in [`docs/SOURCES.md`](docs/SOURCES.md), the security model in [`SECURITY.md`](SECURITY.md), and architecture decisions in [`docs/decisions/`](docs/decisions/).
 
-**Status: M1/M2 development build with an early M2A maintenance runtime.** The app is a real client of the WinGet, Microsoft Store and Scoop sources: it searches them concurrently, opens real package metadata, keeps a local inventory, and writes durable maintenance decisions. It is not yet a v0.1 release: WinGet install/update/uninstall and elevation behavior have not been verified in an isolated environment, unattended background updates and Task Scheduler registration are not enabled, and the Microsoft Store contract is search/details only. One consented Scoop install has been run live on the host; see [`docs/SOURCES.md`](docs/SOURCES.md) for what each capability is based on.
+**Status: M1/M2 development build with an early M2A maintenance runtime.** The app is a real client of the WinGet, Microsoft Store and Scoop sources: it searches them concurrently, opens real package metadata, keeps a local inventory, and writes durable maintenance decisions. It is not yet a v0.1 release: WinGet install/update/uninstall and elevation behavior have not been verified in an isolated environment, unattended updates currently refuse every package because no provider declares its interaction facts, and the Microsoft Store contract is search/details only. One consented Scoop install has been run live on the host; see [`docs/SOURCES.md`](docs/SOURCES.md) for what each capability is based on.
 
 ## Screenshots
 
@@ -98,11 +98,11 @@ No telemetry, account or Arca-operated service exists. All persistence is local:
 ## Known limitations
 
 - WinGet install/update/uninstall, elevation and UAC behavior are not verified: no isolated Windows VM is available, and host mutations require explicit authorization. The one attempted WinGet live test (ADR 0009) stopped at an interactive WiX MSI prompt with no residue; WinGet mutation code is covered by argument-level and fake-provider tests only.
-- Tray mode currently hides the window to a notification-area icon and keeps the process alive; no unattended background updater runs from tray mode, and Task Scheduler registration is not implemented. The `--update-worker` entry point and `schtasks` argument builders exist, but nothing runs while Arca is closed.
+- Tray mode hides the window to a notification-area icon and keeps the process alive; it never runs an unattended pass itself. Scheduled mode reads and writes Arca's own task through `schtasks` only after the settings card shows the exact command and you confirm it, and the read path is host-verified while creating or deleting a task on this host still needs an authorized VM. Registration points at `arca-app.exe --update-worker`, which runs one headless pass and exits without a window; today that pass records every observed update as waiting, because no provider declares whether an update needs a prompt, new terms, elevation or closing a running app.
 - Microsoft Store support is search/details only until Store inventory and mutation semantics are verified.
 - Scoop update checking, update and uninstall are unsupported. Install is enabled after one live consented verification (`brotli` from the `main` bucket) and refuses version-pinned requests; update and uninstall stay intentionally closed until disposable-VM verification.
 - Minimum supported Windows 11 build (Q05) is not resolved; only build 26300 is verified.
-- Acrylic and Mica are requested from upstream GPUI and depend on its Windows build support; Solid is the default, always-available fallback. Contrast over translucent materials has not been tuned, and no full accessibility audit has been done; the theme switch keeps GPUI's English accessibility label.
+- Acrylic and Mica are requested from upstream GPUI and depend on its Windows build support; Solid is the default, always-available fallback. Desktop-capture pixels prove both translucent materials composite the desktop, but contrast over busy backgrounds, inactive-window appearance and a full accessibility audit are still open; the theme switch exposes a translated accessibility label.
 - Maintenance-window editing shifts by whole hours only; arbitrary minute editing is not exposed.
 - CI has not been observed running remotely.
 
@@ -111,7 +111,7 @@ No telemetry, account or Arca-operated service exists. All persistence is local:
 `crates/xtask` holds repository maintenance commands.
 
 ```
-crates/arca-app/        GPUI desktop app and `--update-worker` entry point
+crates/arca-app/        GPUI desktop app; `arca-app.exe --update-worker` runs one headless pass
   src/shell.rs          navigation, search, detail, consent, library, updates, tasks, settings
   src/i18n.rs           English / Simplified Chinese strings
   src/catalog.rs        provider search and update gathering
@@ -123,7 +123,7 @@ crates/arca-core/       domain types, provider trait, jobs, policy, identity gro
 crates/arca-providers/  WinGet (community + msstore) and Scoop adapters, captured fixtures
 crates/arca-service/    consented operation service with reconciliation
 crates/arca-storage/    versioned preferences, local mappings, observation cache, bundled collections
-crates/arca-runtime/    pass claim, audit log, planner, headless maintenance pass
+crates/arca-runtime/    pass claim, audit log, planner, headless maintenance pass, Task Scheduler effects
 docs/decisions/         architecture decision records
 docs/SOURCES.md         source capability matrix and verification evidence
 ```
