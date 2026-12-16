@@ -11,7 +11,7 @@ use std::rc::Rc;
 use arca_core::{
     CatalogApp, CatalogDetails, ChoiceReason, Consent, IdentityRegistry, InstallScope,
     InstalledInstance, OperationKind, OperationRequest, Ownership, PackageRef,
-    ProviderCapabilities, ProviderHealth, Selection, select,
+    ProviderCapabilities, ProviderHealth, ProviderKind, Selection, select,
 };
 use arca_service::{JobOutcome, OperationService};
 use arca_storage::{CatalogCache, CatalogStore, PreferenceStore, Preferences};
@@ -176,6 +176,7 @@ pub(crate) struct Shell {
     cache: CatalogCache,
     /// Where the cache is written; `None` when no local app data directory exists.
     cache_store: Option<CatalogStore>,
+    preference_store: Option<PreferenceStore>,
     /// Why the cache could not be loaded or cannot be persisted.
     cache_warning: Option<String>,
 }
@@ -198,16 +199,20 @@ impl Shell {
 
         let bundled = arca_storage::bundled_mappings();
         let registry = bundled.registry().clone();
-        let (preferences, preference_warning) = match PreferenceStore::default_location() {
-            Some(store) => match store.load() {
-                Ok(preferences) => (preferences, None),
-                Err(error) => (Preferences::default(), Some(error.to_string())),
-            },
-            None => (
-                Preferences::default(),
-                Some("No user profile directory was found; preferences will not persist.".into()),
-            ),
-        };
+        let (preferences, preference_store, preference_warning) =
+            match PreferenceStore::default_location() {
+                Some(store) => match store.load() {
+                    Ok(preferences) => (preferences, Some(store), None),
+                    Err(error) => (Preferences::default(), Some(store), Some(error.to_string())),
+                },
+                None => (
+                    Preferences::default(),
+                    None,
+                    Some(
+                        "No user profile directory was found; preferences will not persist.".into(),
+                    ),
+                ),
+            };
         let cache_store = CatalogStore::default_location();
         let (cache, cache_warning) = match &cache_store {
             Some(store) => match store.load() {
@@ -241,6 +246,7 @@ impl Shell {
             preference_warning,
             cache,
             cache_store,
+            preference_store,
             cache_warning,
         };
         shell.probe_source(cx);
@@ -378,6 +384,21 @@ impl Shell {
             }
         };
 
+        self.load_details(package, cx);
+    }
+
+    /// Loads source details for one exact offering, chosen explicitly by the user.
+    fn choose_offering(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Detail::ChoiceNeeded { app, .. } = &self.detail else {
+            return;
+        };
+        let Some(package) = app.refs().get(index).cloned() else {
+            return;
+        };
+        self.load_details(package, cx);
+    }
+
+    fn load_details(&mut self, package: PackageRef, cx: &mut Context<Self>) {
         self.detail_generation += 1;
         let generation = self.detail_generation;
         self.detail = Detail::Loading {
@@ -657,6 +678,32 @@ impl Shell {
     }
 
     /// Writes the cache off the UI thread; failures leave the previous file intact.
+    /// Moves one source one slot up or down in the install-source priority.
+    fn move_source_priority(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
+        let mut priority = self.preferences.source_priority().to_vec();
+        let target = index as isize + delta;
+        if target < 0 || target as usize >= priority.len() || index >= priority.len() {
+            return;
+        }
+        priority.swap(index, target as usize);
+        if self.preferences.set_source_priority(priority).is_ok() {
+            self.persist_preferences(cx);
+        }
+        cx.notify();
+    }
+
+    fn persist_preferences(&self, cx: &mut Context<Self>) {
+        let Some(store) = self.preference_store.clone() else {
+            return;
+        };
+        let preferences = self.preferences.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = store.save(&preferences);
+            })
+            .detach();
+    }
+
     fn persist_cache(&self, cx: &mut Context<Self>) {
         let Some(store) = self.cache_store.clone() else {
             return;
@@ -749,7 +796,9 @@ impl Shell {
             },
             Section::Settings => match &self.preference_warning {
                 Some(_) => "Preferences could not be loaded; factory priority is shown.".to_owned(),
-                None => "Preferences are read-only in this build.".to_owned(),
+                None => {
+                    "Source priority applies to new installs and saves automatically.".to_owned()
+                }
             },
         };
         format!("{source} · {body}")
@@ -1009,15 +1058,43 @@ impl Shell {
                             }
                         }),
                 )
-                .child(v_flex().gap_1().children(app.refs().iter().map(|package| {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} · {} · {}",
-                            package.source, package.id, package.provider
-                        ))
-                })))
+                .child(v_flex().gap_2().children(app.refs().iter().enumerate().map(
+                    |(index, package)| {
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .child(provider_label(package.provider)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("{} · {}", package.source, package.id)),
+                                    ),
+                            )
+                            .child(
+                                Button::new(format!("choose-offering-{index}"))
+                                    .ghost()
+                                    .small()
+                                    .label("Choose")
+                                    .on_click(cx.listener(
+                                        move |this: &mut Shell,
+                                              _: &ClickEvent,
+                                              _: &mut Window,
+                                              cx: &mut Context<Shell>| {
+                                            this.choose_offering(index, cx);
+                                        },
+                                    )),
+                            )
+                    },
+                )))
                 .into_any_element(),
             Detail::Loading { package } => v_flex()
                 .gap_2()
@@ -1319,23 +1396,120 @@ impl Shell {
             }
             Section::Tasks => return self.render_tasks(theme),
             Section::Settings => {
-                let priority = self
-                    .preferences
-                    .source_priority()
-                    .iter()
-                    .map(|source| source.provider().to_string())
-                    .collect::<Vec<_>>()
-                    .join(" > ");
-                let mut message = format!(
-                    "Source priority: {priority}. Editing, trust policy and automatic updates arrive with the settings milestone."
+                let priority = self.preferences.source_priority().to_vec();
+                let mut panel = v_flex()
+                    .id("settings-panel")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p(px(32.))
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Install source priority"),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(640.))
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                "Arca installs from the first eligible source below. Updates and \
+                                 uninstalls always use the source that owns the installation.",
+                            ),
+                    );
+                for (index, source) in priority.iter().enumerate() {
+                    panel = panel.child(
+                        h_flex()
+                            .w_full()
+                            .max_w(px(640.))
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(24.))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{}", index + 1)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .gap_1()
+                                    .child(div().text_sm().child(provider_label(source.provider())))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(source.source().to_string()),
+                                    ),
+                            )
+                            .child(
+                                Button::new(format!("priority-up-{index}"))
+                                    .ghost()
+                                    .small()
+                                    .label("Up")
+                                    .on_click(cx.listener(
+                                        move |this: &mut Shell,
+                                              _: &ClickEvent,
+                                              _: &mut Window,
+                                              cx: &mut Context<Shell>| {
+                                            this.move_source_priority(index, -1, cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Button::new(format!("priority-down-{index}"))
+                                    .ghost()
+                                    .small()
+                                    .label("Down")
+                                    .on_click(cx.listener(
+                                        move |this: &mut Shell,
+                                              _: &ClickEvent,
+                                              _: &mut Window,
+                                              cx: &mut Context<Shell>| {
+                                            this.move_source_priority(index, 1, cx);
+                                        },
+                                    )),
+                            ),
+                    );
+                }
+                panel = panel.child(
+                    div()
+                        .max_w(px(640.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "Saved to {}. Trust policy, per-app overrides and automatic updates \
+                             arrive with later milestones.",
+                            self.preference_store
+                                .as_ref()
+                                .map(|store| store.path().display().to_string())
+                                .unwrap_or_else(
+                                    || "no user profile (changes last one session)".into()
+                                )
+                        )),
                 );
                 if let Some(warning) = &self.preference_warning {
-                    message.push_str(&format!(" Preferences were not loaded: {warning}"));
+                    panel = panel.child(
+                        div()
+                            .max_w(px(640.))
+                            .text_xs()
+                            .text_color(theme.warning)
+                            .child(format!("Preferences were not loaded: {warning}")),
+                    );
                 }
                 if let Some(warning) = &self.cache_warning {
-                    message.push_str(&format!(" Offline results are unavailable: {warning}"));
+                    panel = panel.child(
+                        div()
+                            .max_w(px(640.))
+                            .text_xs()
+                            .text_color(theme.warning)
+                            .child(format!("Offline results are unavailable: {warning}")),
+                    );
                 }
-                return empty_pane(theme, message);
+                return panel.into_any_element();
             }
             Section::Discover => {}
         }
@@ -1376,6 +1550,15 @@ impl Shell {
                 "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed.",
             ),
         }
+    }
+}
+
+/// Human-readable name of a package source provider.
+fn provider_label(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Winget => "WinGet community",
+        ProviderKind::MsStore => "Microsoft Store",
+        ProviderKind::Scoop => "Scoop",
     }
 }
 
