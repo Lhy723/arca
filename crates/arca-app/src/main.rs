@@ -2,6 +2,7 @@
 
 mod assets;
 mod catalog;
+mod clock;
 mod material;
 mod shell;
 mod sources;

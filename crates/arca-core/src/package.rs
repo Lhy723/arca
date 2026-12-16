@@ -131,6 +131,13 @@ pub enum Ownership {
     Unknown,
 }
 
+/// One observed installation with a provider-reported newer version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailableUpdate {
+    pub instance: InstalledInstance,
+    pub available_version: String,
+}
+
 /// Exact, source-qualified package identity.
 ///
 /// A display name is never a package identity; grouping lives in [`CatalogApp`].

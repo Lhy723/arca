@@ -5,14 +5,17 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use arca_core::{IdentityRegistry, ProviderKind, SourceId, SourceKey};
+use arca_core::{
+    IdentityRegistry, MaintenanceWindow, PackageId, ProviderKind, SourceId, SourceKey,
+    UpdatePolicy, UpdateTarget,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::atomic::write_atomic;
 
 /// Current on-disk preferences schema version.
-pub const PREFERENCES_VERSION: u32 = 1;
+pub const PREFERENCES_VERSION: u32 = 2;
 /// Version of the bundled community mapping registry shipped with this build.
 ///
 /// The registry is intentionally empty: no community-maintained mapping data has
@@ -59,6 +62,7 @@ pub enum StorageError {
 pub struct Preferences {
     source_priority: Vec<SourceKey>,
     per_app: BTreeMap<String, SourceKey>,
+    update_policy: UpdatePolicy,
 }
 
 impl Default for Preferences {
@@ -79,6 +83,7 @@ impl Default for Preferences {
                 ),
             ],
             per_app: BTreeMap::new(),
+            update_policy: UpdatePolicy::default(),
         }
     }
 }
@@ -121,6 +126,14 @@ impl Preferences {
     pub fn clear_per_app_override(&mut self, key: &str) -> bool {
         self.per_app.remove(key).is_some()
     }
+
+    pub fn update_policy(&self) -> &UpdatePolicy {
+        &self.update_policy
+    }
+
+    pub fn update_policy_mut(&mut self) -> &mut UpdatePolicy {
+        &mut self.update_policy
+    }
 }
 
 fn validate_app_key(key: &str) -> Result<(), PreferenceError> {
@@ -142,6 +155,25 @@ struct PreferencesFile {
     source_priority: Vec<SourceChoice>,
     #[serde(default)]
     per_app: BTreeMap<String, SourceChoice>,
+    #[serde(default)]
+    update_policy: Option<PolicyFile>,
+}
+
+/// Automatic-update policy as stored on disk.
+#[derive(Serialize, Deserialize)]
+struct PolicyFile {
+    automatic_install: bool,
+    window_start_minute: u16,
+    window_end_minute: u16,
+    #[serde(default)]
+    exclusions: Vec<UpdateChoice>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct UpdateChoice {
+    provider: String,
+    source: String,
+    id: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -159,15 +191,20 @@ impl SourceChoice {
     }
 
     fn into_key(self) -> Result<SourceKey, String> {
-        let provider = match self.provider.to_ascii_lowercase().as_str() {
-            "winget" => ProviderKind::Winget,
-            "msstore" | "store" => ProviderKind::MsStore,
-            "scoop" => ProviderKind::Scoop,
-            other => return Err(format!("unknown provider {other}")),
-        };
+        let provider = provider_kind(&self.provider)
+            .ok_or_else(|| format!("unknown provider {}", self.provider))?;
         let source =
             SourceId::new(self.source).map_err(|error| format!("invalid source id: {error}"))?;
         Ok(SourceKey::new(provider, source))
+    }
+}
+
+fn provider_kind(raw: &str) -> Option<ProviderKind> {
+    match raw.to_ascii_lowercase().as_str() {
+        "winget" => Some(ProviderKind::Winget),
+        "msstore" | "store" => Some(ProviderKind::MsStore),
+        "scoop" => Some(ProviderKind::Scoop),
+        _ => None,
     }
 }
 
@@ -258,6 +295,38 @@ impl PreferenceStore {
                     reason: error.to_string(),
                 })?;
         }
+        if let Some(policy) = file.update_policy {
+            let window =
+                MaintenanceWindow::new(policy.window_start_minute, policy.window_end_minute)
+                    .ok_or_else(|| StorageError::Corrupt {
+                        path: self.path.clone(),
+                        reason: "automatic-update window is invalid".to_owned(),
+                    })?;
+            let policy_ref = preferences.update_policy_mut();
+            policy_ref.set_automatic_install(policy.automatic_install);
+            policy_ref.set_window(window);
+            for exclusion in policy.exclusions {
+                let provider =
+                    provider_kind(&exclusion.provider).ok_or_else(|| StorageError::Corrupt {
+                        path: self.path.clone(),
+                        reason: format!("unknown provider {}", exclusion.provider),
+                    })?;
+                let source =
+                    SourceId::new(exclusion.source).map_err(|error| StorageError::Corrupt {
+                        path: self.path.clone(),
+                        reason: format!("invalid exclusion source: {error}"),
+                    })?;
+                let id = PackageId::new(exclusion.id).map_err(|error| StorageError::Corrupt {
+                    path: self.path.clone(),
+                    reason: format!("invalid exclusion package id: {error}"),
+                })?;
+                policy_ref.exclude(UpdateTarget {
+                    provider,
+                    source,
+                    id,
+                });
+            }
+        }
         Ok(preferences)
     }
 
@@ -275,6 +344,20 @@ impl PreferenceStore {
                 .iter()
                 .map(|(key, source)| (key.clone(), SourceChoice::from_key(source)))
                 .collect(),
+            update_policy: Some(PolicyFile {
+                automatic_install: preferences.update_policy().automatic_install(),
+                window_start_minute: preferences.update_policy().window().start_minute(),
+                window_end_minute: preferences.update_policy().window().end_minute(),
+                exclusions: preferences
+                    .update_policy()
+                    .exclusions()
+                    .map(|target| UpdateChoice {
+                        provider: target.provider.as_str().to_ascii_lowercase(),
+                        source: target.source.as_str().to_owned(),
+                        id: target.id.as_str().to_owned(),
+                    })
+                    .collect(),
+            }),
         };
         let json = serde_json::to_vec_pretty(&file).map_err(|error| StorageError::Corrupt {
             path: self.path.clone(),
@@ -382,6 +465,49 @@ mod tests {
             .expect("valid key");
         store(&dir).save(&preferences).expect("save");
         assert_eq!(store(&dir).load().expect("load"), preferences);
+    }
+
+    #[test]
+    fn automatic_update_policy_round_trips() {
+        let dir = TempDir::new("policy");
+        let mut preferences = Preferences::default();
+        let policy = preferences.update_policy_mut();
+        policy.set_automatic_install(true);
+        policy.set_window(MaintenanceWindow::new(60, 120).expect("valid window"));
+        policy.exclude(UpdateTarget {
+            provider: ProviderKind::Winget,
+            source: SourceId::new("winget").expect("valid source"),
+            id: PackageId::new("Git.Git").expect("valid id"),
+        });
+        store(&dir).save(&preferences).expect("save");
+        assert_eq!(store(&dir).load().expect("load"), preferences);
+    }
+
+    #[test]
+    fn version_one_preferences_still_load_with_factory_policy() {
+        let dir = TempDir::new("v1");
+        fs::write(
+            dir.file(),
+            br#"{"version":1,"source_priority":[{"provider":"winget","source":"winget"}]}"#,
+        )
+        .expect("write");
+        let loaded = store(&dir).load().expect("load v1");
+        assert_eq!(loaded.update_policy(), &UpdatePolicy::default());
+        assert!(!loaded.update_policy().automatic_install());
+    }
+
+    #[test]
+    fn invalid_update_window_is_reported_as_corrupt() {
+        let dir = TempDir::new("badwindow");
+        fs::write(
+            dir.file(),
+            br#"{"version":2,"source_priority":[],"update_policy":{"automatic_install":true,"window_start_minute":600,"window_end_minute":600}}"#,
+        )
+        .expect("write");
+        assert!(matches!(
+            store(&dir).load(),
+            Err(StorageError::Corrupt { .. })
+        ));
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use crate::package::{CatalogApp, CatalogDetails, InstalledInstance, PackageRef, ProviderKind};
+use crate::package::{
+    AvailableUpdate, CatalogApp, CatalogDetails, InstalledInstance, PackageRef, ProviderKind,
+};
 
 /// Result alias for provider operations.
 pub type ProviderResult<T> = Result<T, ProviderError>;
@@ -80,6 +82,9 @@ pub trait PackageProvider {
     fn details(&self, package: &PackageRef) -> ProviderResult<CatalogDetails>;
 
     fn installed(&self) -> ProviderResult<Vec<InstalledInstance>>;
+
+    /// Lists observed installations the provider reports as updatable.
+    fn updates(&self) -> ProviderResult<Vec<AvailableUpdate>>;
 
     /// Installs an exact, source-qualified package.
     ///

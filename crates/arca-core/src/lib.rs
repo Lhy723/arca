@@ -8,16 +8,20 @@ mod job;
 mod package;
 mod provider;
 mod source_policy;
+mod update_policy;
 
 pub mod fake;
 
 pub use grouping::{CanonicalKey, IdentityRegistry, MappingError};
 pub use job::{Consent, JobState, OperationKind, OperationRequest};
 pub use package::{
-    Architecture, CatalogApp, CatalogDetails, IdentityError, InstallScope, InstalledInstance,
-    Ownership, PackageId, PackageRef, ProviderKind, SourceId,
+    Architecture, AvailableUpdate, CatalogApp, CatalogDetails, IdentityError, InstallScope,
+    InstalledInstance, Ownership, PackageId, PackageRef, ProviderKind, SourceId,
 };
 pub use provider::{
     PackageProvider, ProviderCapabilities, ProviderError, ProviderHealth, ProviderResult,
 };
 pub use source_policy::{ChoiceReason, Selection, SourceKey, select};
+pub use update_policy::{
+    Decision, MaintenanceWindow, SkipReason, UpdateInteractions, UpdatePolicy, UpdateTarget,
+};

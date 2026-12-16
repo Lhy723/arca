@@ -84,6 +84,14 @@ impl PackageProvider for Source {
         }
     }
 
+    fn updates(&self) -> ProviderResult<Vec<arca_core::AvailableUpdate>> {
+        match self {
+            Self::Winget(provider) => provider.updates(),
+            Self::Store(provider) => provider.updates(),
+            Self::Scoop(provider) => provider.updates(),
+        }
+    }
+
     fn installed(&self) -> ProviderResult<Vec<InstalledInstance>> {
         match self {
             Self::Winget(provider) => provider.installed(),

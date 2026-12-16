@@ -1,0 +1,6 @@
+Name                                                         Id                                    Version          Available        Source
+-------------------------------------------------------------------------------------------------------------------------------------------
+7-Zip 26.03 (x64)                                            7zip.7zip                             26.03            26.06            winget
+Alma                                                         yetone.Alma                           0.4.1609         0.4.2769         winget
+51 upgrades available.
+1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.

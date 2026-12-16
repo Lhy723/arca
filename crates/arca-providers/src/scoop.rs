@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use arca_core::{
-    CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership, PackageId,
-    PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth, ProviderKind,
-    ProviderResult, SourceId,
+    AvailableUpdate, CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership,
+    PackageId, PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth,
+    ProviderKind, ProviderResult, SourceId,
 };
 
 use crate::runner::{CommandOutput, CommandRequest, CommandRunner};
@@ -141,7 +141,12 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities::read_only()
+        ProviderCapabilities {
+            // `scoop status` needs a bucket refresh over the network and its
+            // update table has not been captured or verified yet.
+            check_updates: false,
+            ..ProviderCapabilities::read_only()
+        }
     }
 
     fn health(&self) -> ProviderResult<ProviderHealth> {
@@ -254,6 +259,12 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
             });
         }
         Ok(instances)
+    }
+
+    fn updates(&self) -> ProviderResult<Vec<AvailableUpdate>> {
+        Err(ProviderError::Unsupported {
+            operation: "update checking through Scoop",
+        })
     }
 
     fn install(&self, _package: &PackageRef, _version: Option<&str>) -> ProviderResult<()> {

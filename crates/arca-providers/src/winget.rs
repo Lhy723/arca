@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use arca_core::{
-    CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership, PackageId,
-    PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth, ProviderKind,
-    ProviderResult, SourceId,
+    AvailableUpdate, CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership,
+    PackageId, PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth,
+    ProviderKind, ProviderResult, SourceId,
 };
 
 use crate::runner::{CommandOutput, CommandRequest, CommandRunner};
@@ -90,6 +90,7 @@ impl<R: CommandRunner> WingetProvider<R> {
             kind: ProviderKind::MsStore,
             capabilities: ProviderCapabilities {
                 list_installed: false,
+                check_updates: false,
                 ..ProviderCapabilities::read_only()
             },
             program: "winget".to_owned(),
@@ -349,6 +350,61 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             });
         }
         Ok(instances)
+    }
+
+    fn updates(&self) -> ProviderResult<Vec<AvailableUpdate>> {
+        if !self.capabilities.check_updates {
+            return Err(ProviderError::Unsupported {
+                operation: "update checking for the Microsoft Store source",
+            });
+        }
+        let request = self.request(
+            &["upgrade"],
+            &["--disable-interactivity", "--output-locale", "en-US"],
+            QUERY_TIMEOUT,
+        );
+        let output = self.run(&request)?;
+        let no_updates = output.code == Some(NO_MATCH_CODE)
+            || output.stdout.contains("No installed package found")
+            || output.stdout.contains("No applicable update found");
+        if no_updates {
+            return Ok(Vec::new());
+        }
+        require_success(&output)?;
+
+        let rows = parse_table(
+            &output.stdout,
+            &["Name", "Id", "Version", "Available", "Source"],
+        )?;
+        let mut updates = Vec::new();
+        for row in rows {
+            // Footer lines ("51 upgrades available.") do not fill every column.
+            if row.len() < 5 || row.get(4).copied().unwrap_or_default() != self.source.as_str() {
+                continue;
+            }
+            let id = PackageId::new(required_cell(&row, 1)?).map_err(|error| {
+                ProviderError::InvalidOutput {
+                    reason: format!("invalid package id: {error}"),
+                }
+            })?;
+            let installed_version = required_cell(&row, 2)?;
+            let available_version = required_cell(&row, 3)?;
+            if available_version == installed_version {
+                continue;
+            }
+            updates.push(AvailableUpdate {
+                instance: InstalledInstance {
+                    package: PackageRef::new(self.kind, self.source.clone(), id),
+                    installed_version,
+                    scope: InstallScope::Unknown,
+                    ownership: Ownership::Observed {
+                        provider: self.kind,
+                    },
+                },
+                available_version,
+            });
+        }
+        Ok(updates)
     }
 
     fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
@@ -659,8 +715,12 @@ mod tests {
         }
     }
 
-    fn provider(runner: FakeRunner) -> WingetProvider<FakeRunner> {
+    fn provider_fn(runner: FakeRunner) -> WingetProvider<FakeRunner> {
         WingetProvider::new(runner)
+    }
+
+    fn provider(runner: FakeRunner) -> WingetProvider<FakeRunner> {
+        provider_fn(runner)
     }
 
     fn fixture(name: &str) -> &'static str {
@@ -670,6 +730,7 @@ mod tests {
             "search-git-exact" => include_str!("../tests/fixtures/winget/search-git-exact.txt"),
             "search-none" => include_str!("../tests/fixtures/winget/search-none.txt"),
             "show-git" => include_str!("../tests/fixtures/winget/show-git.txt"),
+            "upgrade-list" => include_str!("../tests/fixtures/winget/upgrade-list.txt"),
             "list-git" => include_str!("../tests/fixtures/winget/list-git.txt"),
             "list-git-exact" => include_str!("../tests/fixtures/winget/list-git-exact.txt"),
             "msstore-search-whatsapp" => {
@@ -817,6 +878,41 @@ OpenCherry Desktop   4nry.OpenCherryDesktop   0.0.1     Tag: git  winget\r
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].refs()[0].id.as_str(), "4nry.OpenCherryDesktop");
         assert_eq!(apps[0].version(), Some("0.0.1"));
+    }
+
+    #[test]
+    fn updates_reads_the_real_upgrade_table_and_footer() {
+        let provider = provider(FakeRunner::ok(fixture("upgrade-list"), Some(0)));
+        let updates = provider.updates().expect("updates");
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].instance.package.id.as_str(), "7zip.7zip");
+        assert_eq!(updates[0].instance.installed_version, "26.03");
+        assert_eq!(updates[0].available_version, "26.06");
+        assert_eq!(updates[0].instance.package.provider, ProviderKind::Winget);
+        assert_eq!(updates[1].instance.package.id.as_str(), "yetone.Alma");
+    }
+
+    #[test]
+    fn updates_reports_none_when_winget_says_there_is_nothing_to_do() {
+        let provider = provider(FakeRunner::ok(
+            "No installed package found matching input criteria.",
+            Some(0),
+        ));
+        assert!(provider.updates().expect("updates").is_empty());
+        let empty = provider_fn(FakeRunner::ok("", Some(NO_MATCH_CODE)));
+        assert!(empty.updates().expect("updates").is_empty());
+    }
+
+    #[test]
+    fn msstore_does_not_claim_update_checking() {
+        let runner = RecordingRunner::default();
+        let provider = WingetProvider::msstore(runner);
+        assert!(!provider.capabilities().check_updates);
+        assert!(matches!(
+            provider.updates(),
+            Err(ProviderError::Unsupported { .. })
+        ));
+        assert!(provider.runner.calls.borrow().is_empty());
     }
 
     #[test]

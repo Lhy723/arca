@@ -8,8 +8,8 @@
 use std::rc::Rc;
 
 use arca_core::{
-    CatalogApp, CatalogDetails, IdentityRegistry, InstalledInstance, PackageProvider, PackageRef,
-    ProviderError, ProviderHealth, ProviderKind, ProviderResult,
+    AvailableUpdate, CatalogApp, CatalogDetails, IdentityRegistry, InstalledInstance,
+    PackageProvider, PackageRef, ProviderError, ProviderHealth, ProviderKind, ProviderResult,
 };
 use arca_providers::{ScoopInstallation, ScoopProvider, SystemCommandRunner, WingetProvider};
 use gpui_kit::{Pixels, Size, px, size};
@@ -174,6 +174,20 @@ pub(crate) fn probe() -> Vec<SourceStatus> {
                 .unwrap_or_else(|_| broken("Scoop probe stopped unexpectedly")),
         ]
     })
+}
+
+/// One source's update check result.
+pub(crate) struct SourceUpdates {
+    pub(crate) label: &'static str,
+    pub(crate) result: ProviderResult<Vec<AvailableUpdate>>,
+}
+
+/// Checks every source that claims update support.
+pub(crate) fn updates() -> Vec<SourceUpdates> {
+    vec![SourceUpdates {
+        label: "WinGet",
+        result: WingetProvider::new(SystemCommandRunner).updates(),
+    }]
 }
 
 fn health_of<P: PackageProvider>(provider: P) -> ProviderHealth {

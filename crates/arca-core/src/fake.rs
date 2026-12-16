@@ -6,8 +6,8 @@ use std::cell::RefCell;
 
 use crate::job::OperationKind;
 use crate::package::{
-    CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership, PackageRef,
-    ProviderKind,
+    AvailableUpdate, CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership,
+    PackageRef, ProviderKind,
 };
 use crate::provider::{
     PackageProvider, ProviderCapabilities, ProviderError, ProviderHealth, ProviderResult,
@@ -31,6 +31,7 @@ pub struct FakeProvider {
     pub installed_error: Option<ProviderError>,
     installed: RefCell<Vec<InstalledInstance>>,
     mutations: RefCell<Vec<MutationRecord>>,
+    updates: RefCell<Vec<AvailableUpdate>>,
     mutation_error: RefCell<Option<ProviderError>>,
     searches: RefCell<Vec<String>>,
 }
@@ -48,6 +49,7 @@ impl FakeProvider {
             installed_error: None,
             installed: RefCell::new(Vec::new()),
             mutations: RefCell::new(Vec::new()),
+            updates: RefCell::new(Vec::new()),
             mutation_error: RefCell::new(None),
             searches: RefCell::new(Vec::new()),
         }
@@ -70,6 +72,11 @@ impl FakeProvider {
 
     pub fn with_installed(mut self, installed: Vec<InstalledInstance>) -> Self {
         self.installed = RefCell::new(installed);
+        self
+    }
+
+    pub fn with_updates(mut self, updates: Vec<AvailableUpdate>) -> Self {
+        self.updates = RefCell::new(updates);
         self
     }
 
@@ -194,6 +201,10 @@ impl PackageProvider for FakeProvider {
             return Err(error.clone());
         }
         Ok(self.installed.borrow().clone())
+    }
+
+    fn updates(&self) -> ProviderResult<Vec<AvailableUpdate>> {
+        Ok(self.updates.borrow().clone())
     }
 
     fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {

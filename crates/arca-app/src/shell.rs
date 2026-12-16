@@ -9,11 +9,14 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use arca_core::{
-    CatalogApp, CatalogDetails, ChoiceReason, Consent, IdentityRegistry, InstallScope,
-    InstalledInstance, OperationKind, OperationRequest, Ownership, PackageRef,
-    ProviderCapabilities, ProviderHealth, ProviderKind, Selection, select,
+    AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, Consent, Decision, IdentityRegistry,
+    InstallScope, InstalledInstance, OperationKind, OperationRequest, Ownership, PackageRef,
+    ProviderCapabilities, ProviderHealth, ProviderKind, Selection, UpdateInteractions,
+    UpdateTarget, select,
 };
 use arca_service::{JobOutcome, OperationService};
+
+use crate::clock;
 use arca_storage::{CatalogCache, CatalogStore, PreferenceStore, Preferences};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -136,6 +139,20 @@ enum Action {
     },
 }
 
+/// One provider-reported update plus the policy decision for it.
+struct UpdateRow {
+    update: AvailableUpdate,
+    decision: Decision,
+}
+
+/// Update checking for the updates section.
+enum Updates {
+    Idle,
+    Loading,
+    Ready(Vec<UpdateRow>),
+    Failed(String),
+}
+
 /// Read-only installed inventory for the library section.
 enum Library {
     Idle,
@@ -160,6 +177,7 @@ pub(crate) struct Shell {
     detail: Detail,
     action: Action,
     library: Library,
+    updates: Updates,
     /// Incremented per submitted search; completions for older queries are dropped.
     generation: u64,
     /// Incremented per opened detail; stale details never replace a newer one.
@@ -237,6 +255,7 @@ impl Shell {
             detail: Detail::Closed,
             action: Action::None,
             library: Library::Idle,
+            updates: Updates::Idle,
             generation: 0,
             detail_generation: 0,
             item_sizes: catalog::item_sizes(0),
@@ -345,6 +364,9 @@ impl Shell {
         }
         if section == Section::Library && matches!(self.library, Library::Idle) {
             self.load_library(cx);
+        }
+        if section == Section::Updates {
+            self.load_updates(cx);
         }
         cx.notify();
     }
@@ -692,6 +714,90 @@ impl Shell {
         cx.notify();
     }
 
+    /// Checks the sources for updates, then evaluates the automatic policy.
+    fn load_updates(&mut self, cx: &mut Context<Self>) {
+        self.updates = Updates::Loading;
+        cx.notify();
+        let task = cx.background_executor().spawn(async { catalog::updates() });
+        cx.spawn(async move |this, cx| {
+            let sources = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                let mut rows = Vec::new();
+                let mut failures = Vec::new();
+                for source in sources {
+                    match source.result {
+                        Ok(updates) => {
+                            for update in updates {
+                                let decision = shell.preferences.update_policy().evaluate(
+                                    &update.instance,
+                                    Some(&update.available_version),
+                                    clock::minute_of_day(),
+                                    UpdateInteractions::default(),
+                                );
+                                rows.push(UpdateRow { update, decision });
+                            }
+                        }
+                        Err(error) => failures.push(format!("{}: {error}", source.label)),
+                    }
+                }
+                rows.sort_by(|left, right| {
+                    left.update
+                        .instance
+                        .package
+                        .id
+                        .as_str()
+                        .cmp(right.update.instance.package.id.as_str())
+                });
+                shell.updates = if rows.is_empty() && !failures.is_empty() {
+                    Updates::Failed(failures.join("; "))
+                } else {
+                    if !failures.is_empty() {
+                        shell.cache_warning =
+                            Some(format!("Update check incomplete: {}", failures.join("; ")));
+                    }
+                    Updates::Ready(rows)
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_exclusion(&mut self, target: UpdateTarget, cx: &mut Context<Self>) {
+        let policy = self.preferences.update_policy_mut();
+        if policy.is_excluded(&target) {
+            policy.include(&target);
+        } else {
+            policy.exclude(target);
+        }
+        if let Some(store) = &self.preference_store {
+            let _ = store.save(&self.preferences);
+        }
+        cx.notify();
+    }
+
+    fn toggle_automatic_updates(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.preferences.update_policy().automatic_install();
+        self.preferences
+            .update_policy_mut()
+            .set_automatic_install(enabled);
+        if let Some(store) = &self.preference_store {
+            let _ = store.save(&self.preferences);
+        }
+        // Re-evaluate rows against the new policy without another network round.
+        if let Updates::Ready(rows) = &mut self.updates {
+            for row in rows.iter_mut() {
+                row.decision = self.preferences.update_policy().evaluate(
+                    &row.update.instance,
+                    Some(&row.update.available_version),
+                    clock::minute_of_day(),
+                    UpdateInteractions::default(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
     fn persist_preferences(&self, cx: &mut Context<Self>) {
         let Some(store) = self.preference_store.clone() else {
             return;
@@ -775,7 +881,28 @@ impl Shell {
                 }
                 Library::Failed(message) => format!("Inventory failed: {message}"),
             },
-            Section::Updates => "Update checking is not implemented yet.".to_owned(),
+            Section::Updates => match &self.updates {
+                Updates::Idle | Updates::Loading => {
+                    "Checking installed software for updates…".to_owned()
+                }
+                Updates::Ready(rows) => {
+                    let policy = self.preferences.update_policy();
+                    let automatic = if policy.automatic_install() {
+                        let window = policy.window();
+                        format!(
+                            "automatic installation on · {:02}:{:02}–{:02}:{:02}",
+                            window.start_minute() / 60,
+                            window.start_minute() % 60,
+                            window.end_minute() / 60,
+                            window.end_minute() % 60
+                        )
+                    } else {
+                        "automatic installation off".to_owned()
+                    };
+                    format!("{} updates reported · {automatic}", rows.len())
+                }
+                Updates::Failed(message) => format!("Update check failed: {message}"),
+            },
             Section::Tasks => match &self.action {
                 Action::None => "No operations have run in this session.".to_owned(),
                 Action::Confirming { request, .. } => {
@@ -927,7 +1054,7 @@ impl Shell {
             )
     }
 
-    fn render_library(&self, theme: &Theme) -> AnyElement {
+    fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         match &self.library {
             Library::Idle | Library::Loading => {
                 empty_pane(theme, "Reading installed software from WinGet…")
@@ -944,7 +1071,7 @@ impl Shell {
                 .id("library-list")
                 .size_full()
                 .overflow_y_scroll()
-                .children(instances.iter().map(|instance| {
+                .children(instances.iter().enumerate().map(|(index, instance)| {
                     let ownership = match instance.ownership {
                         Ownership::Observed { provider } => {
                             format!("observed by {provider}")
@@ -985,9 +1112,82 @@ impl Shell {
                                     ),
                                 )),
                         )
+                        .child(div().flex_1())
+                        .child({
+                            let target = UpdateTarget::of(instance);
+                            let excluded = self.preferences.update_policy().is_excluded(&target);
+                            Button::new(format!("exclude-{index}"))
+                                .ghost()
+                                .small()
+                                .label(if excluded { "Include" } else { "Exclude" })
+                                .on_click(cx.listener(
+                                    move |this: &mut Shell,
+                                          _: &ClickEvent,
+                                          _: &mut Window,
+                                          cx: &mut Context<Shell>| {
+                                        this.toggle_exclusion(target.clone(), cx);
+                                    },
+                                ))
+                        })
                 }))
                 .into_any_element(),
         }
+    }
+
+    fn render_updates(&self, theme: &Theme) -> AnyElement {
+        let rows = match &self.updates {
+            Updates::Idle | Updates::Loading => {
+                return empty_pane(theme, "Checking installed software for updates…");
+            }
+            Updates::Failed(message) => {
+                return empty_pane(theme, format!("Updates are unavailable: {message}"));
+            }
+            Updates::Ready(rows) => rows,
+        };
+        if rows.is_empty() {
+            return empty_pane(
+                theme,
+                "No source reported an update. Automatic installation stays off until you turn it on.",
+            );
+        }
+        let mut list = v_flex().size_full().gap_2().p(px(24.));
+        for row in rows {
+            let update = &row.update;
+            let decision = match &row.decision {
+                Decision::Allowed { from, to, .. } => {
+                    format!("ready to update automatically from {from} to {to}")
+                }
+                Decision::Skipped { reason, .. } => reason.message().to_owned(),
+            };
+            list = list.child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(update.instance.package.id.as_str().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} → {} · {}",
+                                update.instance.installed_version,
+                                update.available_version,
+                                update.instance.package.source
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(decision),
+                    ),
+            );
+        }
+        list.into_any_element()
     }
 
     fn render_tasks(&self, theme: &Theme) -> AnyElement {
@@ -1387,13 +1587,8 @@ impl Shell {
 
     fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         match self.section {
-            Section::Library => return self.render_library(theme),
-            Section::Updates => {
-                return empty_pane(
-                    theme,
-                    "Update checks and available versions arrive with the update milestone.",
-                );
-            }
+            Section::Library => return self.render_library(theme, cx),
+            Section::Updates => return self.render_updates(theme),
             Section::Tasks => return self.render_tasks(theme),
             Section::Settings => {
                 let priority = self.preferences.source_priority().to_vec();
@@ -1475,6 +1670,72 @@ impl Shell {
                             ),
                     );
                 }
+                let policy = self.preferences.update_policy();
+                let window = policy.window();
+                panel = panel.child(
+                    div()
+                        .pt_4()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Automatic updates"),
+                );
+                panel = panel.child(
+                    div()
+                        .max_w(px(640.))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            "Automatic installation is off until you turn it on. Arca only \
+                             updates software it observed a manager owning, inside the \
+                             maintenance window, and skips anything needing a prompt, new \
+                             terms or a running app.",
+                        ),
+                );
+                panel = panel.child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(
+                            Button::new("toggle-automatic-updates")
+                                .small()
+                                .label(if policy.automatic_install() {
+                                    "Automatic installation: On"
+                                } else {
+                                    "Automatic installation: Off"
+                                })
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.toggle_automatic_updates(cx);
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "Window {:02}:{:02}–{:02}:{:02} · {} exact exclusions",
+                                    window.start_minute() / 60,
+                                    window.start_minute() % 60,
+                                    window.end_minute() / 60,
+                                    window.end_minute() % 60,
+                                    policy.exclusions().count()
+                                )),
+                        ),
+                );
+                panel = panel.child(
+                    div()
+                        .max_w(px(640.))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            "Tray and Task Scheduler modes arrive with the updater \
+                             milestone; nothing runs while Arca is closed in this build.",
+                        ),
+                );
                 panel = panel.child(
                     div()
                         .pt_4()
@@ -1559,8 +1820,7 @@ impl Shell {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(format!(
-                            "Saved to {}. Trust policy, per-app overrides and automatic updates \
-                             arrive with later milestones.",
+                            "Saved to {}. Source priority and the automatic-update policy save immediately.",
                             self.preference_store
                                 .as_ref()
                                 .map(|store| store.path().display().to_string())
