@@ -303,6 +303,8 @@ Host re-check after the filter and keyboard work: `全部来源 / WinGet / 应�
 
 **M2A window editing (2026-12-16, host-verified).** Settings shifts the maintenance window by whole hours (`Earlier`/`Later`), keeping its length and wrapping at midnight; the change saves immediately and the planned Task Scheduler time follows. Host evidence: `Later` persisted 240–360 (04:00–06:00), `Earlier` moved it back to 120–240, then one `Later` restored the default 180–300; the file was the only state touched and no task was registered. Arbitrary minute-level editing is not exposed.
 
+**Local log bound (2026-12-16).** The durable audit log rotates at 4 MiB into `operations.jsonl.1` (one previous file kept) before each append, and opt-in diagnostics rotate at 2 MiB likewise, so unattended runs cannot grow a single file without bound. Rotation is unit-tested (`arca-runtime` audit tests); the rotated history remains local and is not read back by the Tasks view, which shows the current file only.
+
 **Gate:** WinGet community, Scoop and Microsoft Store each meet their approved capability contract in authorized real Windows smoke tests; guided setup and unavailable-source recovery are verified. Mixed-source results display coherently without unsafe identity merges; operations route to exact sources; existing installs are not silently converted or duplicated. Cache/network failures do not destroy previously observed records. A required missing source blocks the formal release.
 
 ### M2A — Automatic update policy and execution

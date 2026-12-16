@@ -81,15 +81,28 @@ impl AuditRecord {
     }
 }
 
+/// Audit logs are rotated once they reach this size so unattended runs cannot
+/// grow a single file without bound. One rotated file is kept.
+pub const MAX_AUDIT_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Append-only audit log file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditLog {
     path: PathBuf,
+    max_bytes: u64,
 }
 
 impl AuditLog {
     pub fn at(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            max_bytes: MAX_AUDIT_BYTES,
+        }
+    }
+
+    /// Used by tests to exercise rotation without writing megabytes.
+    pub fn with_limit(path: PathBuf, max_bytes: u64) -> Self {
+        Self { path, max_bytes }
     }
 
     pub fn path(&self) -> &Path {
@@ -102,6 +115,7 @@ impl AuditLog {
             fs::create_dir_all(parent)
                 .map_err(|error| io_error("create audit directory", parent, error))?;
         }
+        self.rotate_if_needed()?;
         let mut line = record.to_line()?;
         let mut file = OpenOptions::new()
             .create(true)
@@ -113,6 +127,27 @@ impl AuditLog {
         line.clear();
         file.sync_data()
             .map_err(|error| io_error("flush audit log", &self.path, error))
+    }
+
+    /// Moves the current file aside when it reached the size limit. The newest
+    /// rotated file is replaced, so total audit storage stays bounded.
+    fn rotate_if_needed(&self) -> Result<(), StorageError> {
+        let size = match fs::metadata(&self.path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_error("inspect audit log", &self.path, error)),
+        };
+        if size < self.max_bytes {
+            return Ok(());
+        }
+        let rotated = self.path.with_extension("jsonl.1");
+        match fs::remove_file(&rotated) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error("replace rotated audit log", &rotated, error)),
+        }
+        fs::rename(&self.path, &rotated)
+            .map_err(|error| io_error("rotate audit log", &self.path, error))
     }
 
     /// Reads every record; a malformed line is reported, never guessed around.
@@ -196,6 +231,30 @@ mod tests {
         let dir = temp_dir("missing");
         let log = AuditLog::at(dir.join("logs/operations.jsonl"));
         assert!(log.records().expect("read").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oversized_logs_rotate_and_keep_one_previous_file() {
+        let dir = temp_dir("rotate");
+        let path = dir.join("operations.jsonl");
+        let log = AuditLog::with_limit(path.clone(), 300);
+        for index in 0..6 {
+            log.append(&record(&format!("job-{index}"), "waiting".to_owned(), None))
+                .expect("append");
+        }
+        assert!(path.exists());
+        let rotated = path.with_extension("jsonl.1");
+        assert!(rotated.exists(), "rotation must keep the previous file");
+        assert!(
+            std::fs::metadata(&path).expect("current").len() <= 300 + 200,
+            "rotation bounds the current file near the limit"
+        );
+        let current = log.records().expect("read current");
+        assert!(
+            current.len() < 6,
+            "records were rotated out of the current file"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

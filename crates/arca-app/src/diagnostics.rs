@@ -22,6 +22,21 @@ fn log_path() -> Option<PathBuf> {
     Some(base.join("Arca").join("logs").join("diagnostics.jsonl"))
 }
 
+const MAX_DIAGNOSTIC_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Keeps diagnostics bounded; one previous file is enough for local analysis.
+fn rotate_if_needed(path: &std::path::Path) {
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    if metadata.len() < MAX_DIAGNOSTIC_BYTES {
+        return;
+    }
+    let rotated = path.with_extension("jsonl.1");
+    let _ = fs::remove_file(&rotated);
+    let _ = fs::rename(path, rotated);
+}
+
 /// Appends one timing record. Failures are ignored: diagnostics must never
 /// change the behaviour of the application.
 pub(crate) fn record(label: &str, millis: u128) {
@@ -38,6 +53,7 @@ pub(crate) fn record(label: &str, millis: u128) {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or_default();
+    rotate_if_needed(&path);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(
             file,
