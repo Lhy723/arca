@@ -175,6 +175,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Official per-user setup: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; irm get.scoop.sh | iex" => {
                 "官方按用户安装：Set-ExecutionPolicy RemoteSigned -Scope CurrentUser；irm get.scoop.sh | iex"
             }
+            "Arca" => "Arca",
             "Another Arca process is already running a pass." => "另一个 Arca 进程正在执行维护。",
             "Automatic installation is off, so the pass recorded nothing." => {
                 "自动安装已关闭，因此本次维护未记录任何内容。"
@@ -276,6 +277,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "{count} updates reported · {automatic}" => "{count} 个更新 · {automatic}",
             "{count} recorded decision(s)" => "{count} 条已记录决策",
             "Running {kind} on {id}" => "正在对 {id} 执行 {kind}",
+            "Running {kind} on {id}." => "正在对 {id} 执行 {kind}。",
             "{kind} {id}: {state}" => "{kind} {id}：{state}",
             "{records} · {action}" => "{records} · {action}",
             "{source} · {body}" => "{source} · {body}",
@@ -326,6 +328,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "时间窗 {start}–{end} · {count} 个精确排除项"
             }
             "Ready · {version}" => "就绪 · {version}",
+            "ready to update automatically from {from} to {to}" => "可从 {from} 自动更新到 {to}",
             "{count} cached search(es) · inventory {state}" => "{count} 条缓存搜索 · 库存{state}",
             "install" => "安装",
             "update" => "更新",
