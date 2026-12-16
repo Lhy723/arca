@@ -1,0 +1,30 @@
+Found WhatsApp [9NKSQGP7F2NH]
+Version: Unknown
+Publisher: WhatsApp Inc.
+Publisher Url: http://whatsapp.com/
+Description:
+  WhatsApp from Meta is a 100% free messaging app. It’s used by over 2B people in more than 180 countries. It’s simple, reliable, and private, so you can easily keep in touch with your friends and family. WhatsApp works across mobile and desktop even on slow connections, with no subscription fees*.
+  
+  Private messaging across the world
+  
+  Your personal messages and calls to friends and family are end-to-end encrypted. No one outside of your chats, not even WhatsApp, can read or listen to them.
+  
+  *Data charges may apply. Contact your provider for details.
+  
+  ---------------------------------------------------------
+  
+  If you have any feedback or questions, please go to WhatsApp > Settings > Help > Contact Us
+License: ms-windows-store://pdp/?ProductId=9NKSQGP7F2NH
+Privacy Url: https://www.whatsapp.com/legal/#privacy-policy
+Agreements:
+  Category: Social
+  Pricing: Free
+  Free Trial: No
+  Age Ratings: 12
+  Terms of Transaction: https://aka.ms/microsoft-store-terms-of-transaction
+  Seizure Warning: https://aka.ms/microsoft-store-seizure-warning
+  Store License Terms: https://aka.ms/microsoft-store-license
+Installer:
+  Installer Type: msstore
+  Store Product Id: 9NKSQGP7F2NH
+  Offline Distribution Supported: true

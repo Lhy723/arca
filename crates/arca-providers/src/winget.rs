@@ -6,8 +6,6 @@
 
 use std::time::Duration;
 
-use unicode_width::UnicodeWidthChar;
-
 use arca_core::{
     CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership, PackageId,
     PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth, ProviderKind,
@@ -15,6 +13,7 @@ use arca_core::{
 };
 
 use crate::runner::{CommandOutput, CommandRequest, CommandRunner};
+use crate::table;
 
 /// Exit code WinGet returns when a query matches nothing.
 const NO_MATCH_CODE: i32 = -1_978_335_212;
@@ -41,6 +40,8 @@ pub struct WingetSource {
 pub struct WingetProvider<R> {
     runner: R,
     source: SourceId,
+    kind: ProviderKind,
+    capabilities: ProviderCapabilities,
     program: String,
 }
 
@@ -50,15 +51,47 @@ impl<R: CommandRunner> WingetProvider<R> {
         Self {
             runner,
             source: community_source(),
+            kind: ProviderKind::Winget,
+            capabilities: ProviderCapabilities {
+                install: true,
+                update: true,
+                uninstall: true,
+                ..ProviderCapabilities::read_only()
+            },
             program: "winget".to_owned(),
         }
     }
 
-    /// Targets another WinGet source name, such as `msstore`.
+    /// Targets another WinGet community source name.
     pub fn with_source(runner: R, source: SourceId) -> Self {
         Self {
             runner,
             source,
+            kind: ProviderKind::Winget,
+            capabilities: ProviderCapabilities {
+                install: true,
+                update: true,
+                uninstall: true,
+                ..ProviderCapabilities::read_only()
+            },
+            program: "winget".to_owned(),
+        }
+    }
+
+    /// Microsoft Store source through the same WinGet transport.
+    ///
+    /// Store inventory, updates and mutations stay disabled until their
+    /// documented behaviour is verified on a supported Windows matrix: WinGet
+    /// reports `Unknown` versions and does not list msstore installations.
+    pub fn msstore(runner: R) -> Self {
+        Self {
+            runner,
+            source: msstore_source(),
+            kind: ProviderKind::MsStore,
+            capabilities: ProviderCapabilities {
+                list_installed: false,
+                ..ProviderCapabilities::read_only()
+            },
             program: "winget".to_owned(),
         }
     }
@@ -198,16 +231,11 @@ fn validate_version(version: Option<&str>) -> ProviderResult<Option<String>> {
 
 impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
     fn kind(&self) -> ProviderKind {
-        ProviderKind::Winget
+        self.kind
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities {
-            install: true,
-            update: true,
-            uninstall: true,
-            ..ProviderCapabilities::read_only()
-        }
+        self.capabilities
     }
 
     fn health(&self) -> ProviderResult<ProviderHealth> {
@@ -260,9 +288,9 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
     }
 
     fn details(&self, package: &PackageRef) -> ProviderResult<CatalogDetails> {
-        if package.provider != ProviderKind::Winget {
+        if package.provider != self.kind {
             return Err(ProviderError::Unsupported {
-                operation: "details for a non-Winget package",
+                operation: "details for a package from another provider",
             });
         }
         let request = self
@@ -279,6 +307,11 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
     }
 
     fn installed(&self) -> ProviderResult<Vec<InstalledInstance>> {
+        if !self.capabilities.list_installed {
+            return Err(ProviderError::Unsupported {
+                operation: "inventory for the Microsoft Store source",
+            });
+        }
         let request = self.request(
             &["list"],
             &["--disable-interactivity", "--output-locale", "en-US"],
@@ -319,14 +352,17 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
     }
 
     fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+        self.require_mutation("install")?;
         self.mutate("install", package, version, INSTALL_TIMEOUT)
     }
 
     fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+        self.require_mutation("update")?;
         self.mutate("upgrade", package, version, INSTALL_TIMEOUT)
     }
 
     fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
+        self.require_mutation("uninstall")?;
         self.mutate("uninstall", package, None, UNINSTALL_TIMEOUT)
     }
 }
@@ -342,7 +378,7 @@ impl<R: CommandRunner> WingetProvider<R> {
         }
         let version = row.get(2).copied().unwrap_or_default();
         let package = PackageRef::new(
-            ProviderKind::Winget,
+            self.kind,
             self.source.clone(),
             PackageId::new(id).map_err(|error| ProviderError::InvalidOutput {
                 reason: format!("invalid package id: {error}"),
@@ -352,16 +388,33 @@ impl<R: CommandRunner> WingetProvider<R> {
             CatalogApp::new(name, vec![package]).map_err(|error| ProviderError::InvalidOutput {
                 reason: format!("invalid catalog app: {error}"),
             })?;
-        if !version.is_empty() {
+        if !version.is_empty() && version != "Unknown" {
             app = app.with_version(version);
         }
         Ok(app)
+    }
+
+    fn require_mutation(&self, operation: &'static str) -> ProviderResult<()> {
+        let supported = match operation {
+            "install" => self.capabilities.install,
+            "update" => self.capabilities.update,
+            _ => self.capabilities.uninstall,
+        };
+        if supported {
+            Ok(())
+        } else {
+            Err(ProviderError::Unsupported { operation })
+        }
     }
 }
 
 /// The community source name shipped with WinGet; the literal is valid by construction.
 fn community_source() -> SourceId {
     SourceId::new("winget").expect("static source id is non-empty without whitespace")
+}
+
+fn msstore_source() -> SourceId {
+    SourceId::new("msstore").expect("static source id is non-empty without whitespace")
 }
 
 fn missing_guidance() -> ProviderHealth {
@@ -462,7 +515,11 @@ fn parse_details(text: &str, package: &PackageRef) -> ProviderResult<CatalogDeta
         fields.push((key.trim().to_owned(), value.trim().to_owned()));
     }
 
-    let version = field(&fields, "Version").map(str::to_owned);
+    // WinGet prints `Unknown` when the source cannot report a version; that is
+    // absence of evidence, not a version string.
+    let version = field(&fields, "Version")
+        .map(str::to_owned)
+        .filter(|version| version != "Unknown");
     let installer_sha256 = text.lines().find_map(|line| {
         line.trim()
             .strip_prefix("Installer SHA256:")
@@ -514,105 +571,10 @@ fn field<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 /// Parses a fixed-width WinGet table by locating the header columns.
-///
-/// WinGet pads cells by terminal display width, so boundaries are computed in
-/// display columns and mapped back to character boundaries. CJK names stay
-/// aligned and no character is split.
 fn parse_table<'a>(text: &'a str, expected: &[&str]) -> ProviderResult<Vec<Vec<&'a str>>> {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(|line| line.trim_end_matches('\r'))
-        .collect();
-
-    let (header_index, columns) =
-        find_header(&lines, expected).ok_or_else(|| ProviderError::InvalidOutput {
-            reason: format!("no {:?} table header found", expected),
-        })?;
-
-    let mut rows = Vec::new();
-    for line in &lines[header_index + 1..] {
-        if line.trim().is_empty() || line.trim_start().starts_with('-') {
-            continue;
-        }
-        let mut cells = Vec::with_capacity(columns.len());
-        for (start, end) in &columns {
-            let end = end.unwrap_or_else(|| display_width(line));
-            cells.push(slice_columns(line, *start, end).trim());
-        }
-        if cells.iter().any(|cell| !cell.is_empty()) {
-            rows.push(cells);
-        }
-    }
-    Ok(rows)
-}
-
-type CellSpan = (usize, Option<usize>);
-
-fn find_header(lines: &[&str], expected: &[&str]) -> Option<(usize, Vec<CellSpan>)> {
-    lines.iter().enumerate().find_map(|(index, line)| {
-        let tokens = token_positions(line);
-        let mut cursor = 0;
-        let mut spans = Vec::with_capacity(expected.len());
-        for label in expected {
-            let position = tokens[cursor..]
-                .iter()
-                .position(|(_, token)| token == label)?;
-            let token_index = cursor + position;
-            let start = display_width(&line[..tokens[token_index].0]);
-            // A cell ends where the *next header column* starts, so an extra
-            // column (Match, Source) never bleeds into the last requested cell.
-            // With no following header, the cell runs to the end of each row.
-            let end = tokens
-                .get(token_index + 1)
-                .map(|(next, _)| display_width(&line[..*next]));
-            spans.push((start, end));
-            cursor = token_index + 1;
-        }
-        Some((index, spans))
+    table::parse_table(text, expected).ok_or_else(|| ProviderError::InvalidOutput {
+        reason: format!("no {expected:?} table header found"),
     })
-}
-
-fn display_width(text: &str) -> usize {
-    text.chars()
-        .map(|character| UnicodeWidthChar::width(character).unwrap_or(0))
-        .sum()
-}
-
-/// Returns the text occupying display columns `start..end`.
-fn slice_columns(line: &str, start: usize, end: usize) -> &str {
-    let mut column = 0;
-    let mut begin = None;
-    for (index, character) in line.char_indices() {
-        if begin.is_none() && column >= start {
-            begin = Some(index);
-        }
-        if column >= end {
-            return &line[begin.unwrap_or(index)..index];
-        }
-        column += UnicodeWidthChar::width(character).unwrap_or(0);
-    }
-    match begin {
-        Some(begin) => &line[begin..],
-        None => "",
-    }
-}
-
-fn token_positions(line: &str) -> Vec<(usize, &str)> {
-    let mut tokens = Vec::new();
-    let mut start = None;
-    for (index, character) in line.char_indices() {
-        if character.is_whitespace() {
-            if let Some(begin) = start.take() {
-                tokens.push((begin, &line[begin..index]));
-            }
-        } else if start.is_none() {
-            start = Some(index);
-        }
-    }
-    if let Some(begin) = start {
-        tokens.push((begin, &line[begin..]));
-    }
-    tokens
 }
 
 #[cfg(test)]
@@ -710,8 +672,70 @@ mod tests {
             "show-git" => include_str!("../tests/fixtures/winget/show-git.txt"),
             "list-git" => include_str!("../tests/fixtures/winget/list-git.txt"),
             "list-git-exact" => include_str!("../tests/fixtures/winget/list-git-exact.txt"),
+            "msstore-search-whatsapp" => {
+                include_str!("../tests/fixtures/winget/msstore-search-whatsapp.txt")
+            }
+            "msstore-show-whatsapp" => {
+                include_str!("../tests/fixtures/winget/msstore-show-whatsapp.txt")
+            }
             other => panic!("unknown fixture {other}"),
         }
+    }
+
+    fn msstore_ref(id: &str) -> PackageRef {
+        PackageRef::new(
+            ProviderKind::MsStore,
+            SourceId::new("msstore").unwrap(),
+            PackageId::new(id).unwrap(),
+        )
+    }
+
+    #[test]
+    fn msstore_search_omits_the_unknown_version_marker() {
+        let provider =
+            WingetProvider::msstore(FakeRunner::ok(fixture("msstore-search-whatsapp"), Some(0)));
+        let apps = provider.search("whatsapp", 10).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].display_name(), "WhatsApp");
+        assert_eq!(apps[0].version(), None);
+        let package = &apps[0].refs()[0];
+        assert_eq!(package.provider, ProviderKind::MsStore);
+        assert_eq!(package.source.as_str(), "msstore");
+        assert_eq!(package.id.as_str(), "9NKSQGP7F2NH");
+    }
+
+    #[test]
+    fn msstore_details_keep_unknown_version_absent() {
+        let provider =
+            WingetProvider::msstore(FakeRunner::ok(fixture("msstore-show-whatsapp"), Some(0)));
+        let details = provider.details(&msstore_ref("9NKSQGP7F2NH")).unwrap();
+        assert_eq!(details.name, "WhatsApp");
+        assert_eq!(details.version, None);
+        assert_eq!(details.publisher.as_deref(), Some("WhatsApp Inc."));
+        assert_eq!(details.installer_sha256, None);
+    }
+
+    #[test]
+    fn msstore_capabilities_exclude_inventory_and_mutations() {
+        let provider = WingetProvider::msstore(RecordingRunner::default());
+        let capabilities = provider.capabilities();
+        assert!(capabilities.search);
+        assert!(capabilities.details);
+        assert!(!capabilities.list_installed);
+        assert!(!capabilities.install);
+        assert!(!capabilities.update);
+        assert!(!capabilities.uninstall);
+
+        let package = msstore_ref("9NKSQGP7F2NH");
+        assert!(matches!(
+            provider.installed(),
+            Err(ProviderError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            provider.install(&package, None),
+            Err(ProviderError::Unsupported { .. })
+        ));
+        assert_eq!(provider.runner.calls.borrow().len(), 0);
     }
 
     fn git_ref() -> PackageRef {

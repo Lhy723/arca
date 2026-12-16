@@ -24,6 +24,7 @@ pub struct CommandOutput {
 pub struct CommandRequest {
     pub program: String,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
     pub timeout: Duration,
 }
 
@@ -32,6 +33,7 @@ impl CommandRequest {
         Self {
             program: program.into(),
             args: Vec::new(),
+            env: Vec::new(),
             timeout: Duration::from_secs(30),
         }
     }
@@ -47,6 +49,11 @@ impl CommandRequest {
         S: Into<String>,
     {
         self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((key.into(), value.into()));
         self
     }
 
@@ -70,6 +77,7 @@ impl CommandRunner for SystemCommandRunner {
         let mut command = Command::new(&request.program);
         command
             .args(&request.args)
+            .envs(request.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
