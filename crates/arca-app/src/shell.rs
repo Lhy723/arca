@@ -2226,6 +2226,7 @@ impl Shell {
                 details,
                 capabilities,
             } => {
+                let advanced = self.preferences.advanced();
                 let mut content = v_flex()
                     .gap_3()
                     .child(
@@ -2253,7 +2254,7 @@ impl Shell {
                             .unwrap_or_else(|| self.t("not reported by the source").to_owned()),
                     ));
 
-                if self.preferences.advanced() {
+                if advanced {
                     content = content.child(meta_line(
                         theme,
                         self.t("Provider"),
@@ -2267,8 +2268,35 @@ impl Shell {
                 if let Some(license) = &details.license {
                     content = content.child(meta_line(theme, self.t("License"), license.clone()));
                 }
-                if let Some(homepage) = &details.homepage {
-                    content = content.child(meta_line(theme, self.t("Homepage"), homepage.clone()));
+                if let Some(sha256) = details.installer_sha256.as_ref().filter(|_| advanced) {
+                    content =
+                        content.child(meta_line(theme, self.t("Installer SHA256"), sha256.clone()));
+                }
+                if let Some(homepage) = details.homepage.clone() {
+                    let openable = is_openable_url(&homepage);
+                    let url_to_open = homepage.clone();
+                    let mut row = h_flex().gap_2().items_center().child(meta_line(
+                        theme,
+                        self.t("Homepage"),
+                        homepage.clone(),
+                    ));
+                    if openable {
+                        row = row.child(
+                            Button::new("open-homepage")
+                                .ghost()
+                                .small()
+                                .label(self.t("Open homepage"))
+                                .on_click(cx.listener(
+                                    move |_: &mut Shell,
+                                          _: &ClickEvent,
+                                          _: &mut Window,
+                                          cx: &mut Context<Shell>| {
+                                        cx.open_url(&url_to_open);
+                                    },
+                                )),
+                        );
+                    }
+                    content = content.child(row);
                 }
                 if let Some(description) = &details.description {
                     content =
@@ -3097,6 +3125,12 @@ impl Shell {
     }
 }
 
+/// Only absolute http(s) links from source metadata may be handed to the OS.
+fn is_openable_url(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://")) && !lower.contains(' ')
+}
+
 /// Official, documented recovery path for one package manager.
 fn official_setup(language: Language, label: &str) -> &'static str {
     i18n::tr(
@@ -3210,5 +3244,20 @@ impl Render for Shell {
             .child(sidebar)
             .child(main)
             .when(has_detail, |row| row.child(detail))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_openable_url;
+
+    #[test]
+    fn only_absolute_web_links_are_openable() {
+        assert!(is_openable_url("https://gitforwindows.org/"));
+        assert!(is_openable_url("HTTP://example.com/app"));
+        assert!(!is_openable_url("javascript:alert(1)"));
+        assert!(!is_openable_url("file:///C:/Windows"));
+        assert!(!is_openable_url("https://example.com/a b"));
+        assert!(!is_openable_url("ftp://example.com"));
     }
 }

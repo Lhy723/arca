@@ -82,6 +82,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Package id" => "包 ID",
             "Version" => "版本",
             "Publisher" => "发布者",
+            "Installer SHA256" => "安装包 SHA256",
+            "Open homepage" => "打开主页",
             "License" => "许可证",
             "Homepage" => "主页",
             "Description" => "描述",

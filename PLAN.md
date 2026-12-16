@@ -293,6 +293,8 @@ Goal: prove Arca is a unified store rather than a single-manager wrapper.
 
 **M2 source filter (2026-12-16, host-verified).** Discover lists All sources, WinGet, Store and Scoop with a `visible/total` count and keeps the result order while filtering; a provider matches when any offering of the grouped app comes from it. Host evidence for `git`: 259/259, Scoop 54/259 with `main` buckets, Store 5/259, WinGet restores the community list.
 
+**M2 detail transparency (2026-12-16, host-verified).** Advanced mode shows the installer SHA256 reported by the source, and a homepage becomes an `Open homepage` action only when it is an absolute http(s) URL without spaces (unit-tested against `javascript:`, `file://` and `ftp://`). Host evidence: Git.Git detail listed `4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f`, the homepage link and the button in advanced mode.
+
 **Gate:** WinGet community, Scoop and Microsoft Store each meet their approved capability contract in authorized real Windows smoke tests; guided setup and unavailable-source recovery are verified. Mixed-source results display coherently without unsafe identity merges; operations route to exact sources; existing installs are not silently converted or duplicated. Cache/network failures do not destroy previously observed records. A required missing source blocks the formal release.
 
 ### M2A — Automatic update policy and execution
