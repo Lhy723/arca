@@ -84,6 +84,7 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Every declaring source contributes observed inventory | **test** `catalog.rs::inventory_merges_sources_and_reports_only_real_failures`; **host** Library header `103 installed package(s)` with a `brotli · 1.2.1 · main · user scope · observed by scoop` row |
 | Update checks go only to sources that declare them | **test** `catalog.rs::only_sources_that_declare_update_checks_are_asked`, `providers::tests::only_winget_community_declares_uninstall` |
 | Escape cancels a pending confirmation first | **test** `shell.rs::escape_cancels_a_confirmation_before_it_closes_the_pane`; **host** `Update now` → card → Escape closed it with no job started |
+| Close-to-tray only hides when that mode is selected | **host** with `closed_window: tray` in preferences, `WM_CLOSE` left the process running with no main window; the `Foreground` default ends the process. Tray-menu restore and quit were not exercised |
 | Window materials actually composite the desktop | **host** desktop-capture pixels at 175 %: Solid `(10,10,10)`, Acrylic `(47,47,47)`, Mica `(34,35,35)`–`(91,92,94)` for the same window region |
 
 ## Running the blocked checks
