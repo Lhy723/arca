@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::package::{InstalledInstance, Ownership, PackageId, ProviderKind, SourceId};
+use crate::package::{InstalledInstance, Ownership, PackageId, PackageRef, ProviderKind, SourceId};
 
 /// One exact managed installation an exclusion applies to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -19,10 +19,15 @@ pub struct UpdateTarget {
 
 impl UpdateTarget {
     pub fn of(instance: &InstalledInstance) -> Self {
+        Self::of_ref(&instance.package)
+    }
+
+    /// The target a package reference names, without needing an observation.
+    pub fn of_ref(package: &PackageRef) -> Self {
         Self {
-            provider: instance.package.provider,
-            source: instance.package.source.clone(),
-            id: instance.package.id.clone(),
+            provider: package.provider,
+            source: package.source.clone(),
+            id: package.id.clone(),
         }
     }
 

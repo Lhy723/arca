@@ -25,6 +25,15 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Clear" => "清除",
             "Choose" => "选择",
             "Install…" => "安装…",
+            "Update…" => "更新…",
+            "Installed {version}." => "已安装 {version}。",
+            "Checking the installed state…" => "正在检查已安装状态…",
+            "Runs winget upgrade for {id} in {source}. You will see the exact command and agreements first." => {
+                "对 {source} 中的 {id} 运行 winget upgrade。你会先看到确切的命令和协议。"
+            }
+            "Installed {version}. This source is read-only in this build, so no update is offered." => {
+                "已安装 {version}。此来源在当前版本中为只读，因此不提供更新。"
+            }
             "Include" => "包含",
             "All" => "全部",
             "All sources" => "全部来源",

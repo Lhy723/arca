@@ -167,6 +167,41 @@ enum Updates {
     Failed(String),
 }
 
+/// The observation naming exactly this package, if one exists.
+///
+/// Matching uses the source-qualified target: the same native id from another
+/// provider or another bucket is a different package.
+fn installed_in<'a>(
+    instances: &'a [InstalledInstance],
+    package: &PackageRef,
+) -> Option<&'a InstalledInstance> {
+    let target = UpdateTarget::of_ref(package);
+    instances
+        .iter()
+        .find(|instance| UpdateTarget::of(instance) == target)
+}
+
+/// What the detail pane offers for the selected offering.
+///
+/// An observed installation is never offered as a fresh install: the pane
+/// either updates it or states that the source cannot update it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DetailOffer {
+    Install,
+    Update,
+    ReadOnlyInstalled,
+    ReadOnly,
+}
+
+fn detail_offer(installed: bool, capabilities: &ProviderCapabilities) -> DetailOffer {
+    match (installed, capabilities.install, capabilities.update) {
+        (true, _, true) => DetailOffer::Update,
+        (true, _, false) => DetailOffer::ReadOnlyInstalled,
+        (false, true, _) => DetailOffer::Install,
+        (false, false, _) => DetailOffer::ReadOnly,
+    }
+}
+
 /// Durable maintenance records for the tasks section.
 enum Tasks {
     Idle,
@@ -716,6 +751,12 @@ impl Shell {
             package: package.clone(),
         };
         self.action = Action::None;
+        // The action depends on whether this exact package is installed, and
+        // the inventory is loaded lazily; opening details must not wait for the
+        // Library section to have been visited.
+        if matches!(self.library, Library::Idle) {
+            self.load_library(cx);
+        }
         cx.notify();
 
         let task = cx
@@ -842,6 +883,35 @@ impl Shell {
             &package,
             None,
             InstallScope::Unknown,
+            version,
+            cx,
+        );
+    }
+
+    /// The observed installation for this exact package, when the Library has
+    /// one. A search result that is already installed is updated, never
+    /// installed a second time.
+    fn installed_for(&self, package: &PackageRef) -> Option<InstalledInstance> {
+        let Library::Ready { instances, .. } = &self.library else {
+            return None;
+        };
+        installed_in(instances, package).cloned()
+    }
+
+    fn start_update(&mut self, cx: &mut Context<Self>) {
+        let Detail::Ready { details, .. } = &self.detail else {
+            return;
+        };
+        let Some(installed) = self.installed_for(&details.package) else {
+            return;
+        };
+        let package = details.package.clone();
+        let version = details.version.clone();
+        self.start_operation(
+            OperationKind::Update,
+            &package,
+            None,
+            installed.scope,
             version,
             cx,
         );
@@ -2878,8 +2948,71 @@ impl Shell {
                 let (Some(capabilities), Some(details)) = (capabilities, details) else {
                     return div().into_any_element();
                 };
-                if capabilities.install {
-                    v_flex()
+                if matches!(self.library, Library::Loading) {
+                    return div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(self.t("Checking the installed state…"))
+                        .into_any_element();
+                }
+                let installed = self.installed_for(&details.package);
+                match detail_offer(installed.is_some(), capabilities) {
+                    DetailOffer::Update => {
+                        let Some(installed) = installed.as_ref() else {
+                            return div().into_any_element();
+                        };
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(i18n::fill(
+                                        self.t("Installed {version}."),
+                                        &[("version", installed.installed_version.as_str())],
+                                    )),
+                            )
+                            .child(
+                                Button::new("start-update")
+                                    .primary()
+                                    .label(self.t("Update…"))
+                                    .on_click(cx.listener(
+                                        |this: &mut Shell,
+                                         _: &ClickEvent,
+                                         _: &mut Window,
+                                         cx: &mut Context<Shell>| {
+                                            this.start_update(cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(i18n::fill(
+                                        self.t("Runs winget upgrade for {id} in {source}. You will see the exact command and agreements first."),
+                                        &[
+                                            ("id", details.package.id.as_str()),
+                                            ("source", details.package.source.as_str()),
+                                        ],
+                                    )),
+                            )
+                            .into_any_element()
+                    }
+                    DetailOffer::ReadOnlyInstalled => {
+                        let Some(installed) = installed.as_ref() else {
+                            return div().into_any_element();
+                        };
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(i18n::fill(
+                                self.t("Installed {version}. This source is read-only in this build, so no update is offered."),
+                                &[("version", installed.installed_version.as_str())],
+                            ))
+                            .into_any_element()
+                    }
+                    DetailOffer::Install => v_flex()
                         .gap_2()
                         .child(
                             Button::new("start-install")
@@ -2906,13 +3039,12 @@ impl Shell {
                                     ],
                                 )),
                         )
-                        .into_any_element()
-                } else {
-                    div()
+                        .into_any_element(),
+                    DetailOffer::ReadOnly => div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(self.t("This source is read-only in this build; no install action is offered."))
-                        .into_any_element()
+                        .into_any_element(),
                 }
             }
             Action::Confirming {
@@ -4084,12 +4216,12 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{
-        LibraryFilter, Updates, advance_selection, instance_visible, is_openable_url,
-        shifted_window, store_page_url,
+        DetailOffer, LibraryFilter, Updates, advance_selection, detail_offer, installed_in,
+        instance_visible, is_openable_url, shifted_window, store_page_url,
     };
     use arca_core::{
-        InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderKind, SourceId,
-        UpdatePolicy, UpdateTarget,
+        InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
+        ProviderKind, SourceId, UpdatePolicy, UpdateTarget,
     };
 
     fn instance(scope: InstallScope) -> InstalledInstance {
@@ -4212,6 +4344,64 @@ mod tests {
         assert_eq!(store_page_url("9NKS QGP7"), None);
         assert_eq!(store_page_url("x&y"), None);
         assert_eq!(store_page_url(""), None);
+    }
+
+    fn capabilities(install: bool, update: bool) -> ProviderCapabilities {
+        ProviderCapabilities {
+            probe: true,
+            search: true,
+            details: true,
+            list_installed: true,
+            check_updates: update,
+            install,
+            update,
+            uninstall: false,
+        }
+    }
+
+    #[test]
+    fn the_installed_lookup_is_source_qualified() {
+        let winget = instance(InstallScope::User);
+        let mut scoop = instance(InstallScope::User);
+        scoop.package = PackageRef::new(
+            ProviderKind::Scoop,
+            SourceId::new("main").unwrap(),
+            PackageId::new("Git.Git").unwrap(),
+        );
+        let list = vec![winget.clone(), scoop.clone()];
+        assert_eq!(installed_in(&list, &winget.package), Some(&winget));
+        assert_eq!(
+            installed_in(&list, &scoop.package),
+            Some(&scoop),
+            "the scoop package must not be found through the winget entry"
+        );
+        let absent = PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget").unwrap(),
+            PackageId::new("GitHub.cli").unwrap(),
+        );
+        assert_eq!(installed_in(&list, &absent), None);
+    }
+
+    #[test]
+    fn an_installed_package_is_offered_an_update_never_a_second_install() {
+        assert_eq!(
+            detail_offer(true, &capabilities(true, true)),
+            DetailOffer::Update
+        );
+        assert_eq!(
+            detail_offer(true, &capabilities(true, false)),
+            DetailOffer::ReadOnlyInstalled,
+            "scoop installs are not updated by scoop in this build"
+        );
+        assert_eq!(
+            detail_offer(false, &capabilities(true, true)),
+            DetailOffer::Install
+        );
+        assert_eq!(
+            detail_offer(false, &capabilities(false, false)),
+            DetailOffer::ReadOnly
+        );
     }
 
     #[test]
