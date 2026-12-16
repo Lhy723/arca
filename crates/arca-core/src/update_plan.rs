@@ -552,6 +552,86 @@ mod tests {
     }
 
     #[test]
+    fn minutes_past_one_day_wrap_into_the_window() {
+        let git = instance(ProviderKind::Winget, "winget", "Git.Git", "1.0");
+        let updates = vec![reported(git.clone(), "1.1")];
+        let mut policy = policy_enabled();
+        policy.set_window(MaintenanceWindow::new(23 * 60, 60).expect("valid window"));
+
+        // 24h + 30min is 00:30 of the next day, inside 23:00-01:00.
+        let wrapped = plan(
+            &policy,
+            std::slice::from_ref(&git),
+            &updates,
+            24 * 60 + 30,
+            &[],
+        );
+        assert_eq!(wrapped.selected.len(), 1);
+
+        let daytime = plan(&policy, std::slice::from_ref(&git), &updates, 13 * 60, &[]);
+        assert!(daytime.selected.is_empty());
+        assert_eq!(
+            outcome_for(&daytime, "Git.Git"),
+            CandidateOutcome::Skipped(SkipReason::OutsideWindow)
+        );
+    }
+
+    #[test]
+    fn one_target_plans_once_even_with_duplicate_observations() {
+        let git = instance(ProviderKind::Winget, "winget", "Git.Git", "1.0");
+        let updates = vec![reported(git.clone(), "1.1")];
+        let planned = plan(
+            &policy_enabled(),
+            &[git.clone(), git],
+            &updates,
+            IN_WINDOW,
+            &[],
+        );
+        assert_eq!(planned.candidates.len(), 1);
+        assert_eq!(planned.selected.len(), 1);
+    }
+
+    #[test]
+    fn declared_interactions_keep_their_precedence_order() {
+        let git = instance(ProviderKind::Winget, "winget", "Git.Git", "1.0");
+        let updates = vec![reported(git.clone(), "1.1")];
+        let planned = plan_with_declared(
+            &policy_enabled(),
+            std::slice::from_ref(&git),
+            &updates,
+            IN_WINDOW,
+            &[],
+            &|_| UpdateInteractions {
+                new_terms: true,
+                requires_elevation: true,
+                requires_interaction: true,
+                app_running: true,
+            },
+        );
+        assert_eq!(
+            outcome_for(&planned, "Git.Git"),
+            CandidateOutcome::Skipped(SkipReason::NewTerms)
+        );
+
+        let elevation_only = plan_with_declared(
+            &policy_enabled(),
+            std::slice::from_ref(&git),
+            &updates,
+            IN_WINDOW,
+            &[],
+            &|_| UpdateInteractions {
+                requires_elevation: true,
+                app_running: true,
+                ..UpdateInteractions::default()
+            },
+        );
+        assert_eq!(
+            outcome_for(&elevation_only, "Git.Git"),
+            CandidateOutcome::Skipped(SkipReason::ElevationRequired)
+        );
+    }
+
+    #[test]
     fn empty_inputs_produce_an_empty_plan() {
         let planned = plan(&policy_enabled(), &[], &[], IN_WINDOW, &[]);
         assert_eq!(
