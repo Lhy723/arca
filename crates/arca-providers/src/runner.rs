@@ -138,7 +138,83 @@ fn read_lossy(pipe: &mut impl Read) -> String {
     // A read failure leaves the bytes gathered so far; the exit status and
     // stderr still describe the outcome.
     let _ = pipe.read_to_end(&mut bytes);
-    String::from_utf8_lossy(&bytes).into_owned()
+    decode_output(&bytes)
+}
+
+/// Decodes a console program's output.
+///
+/// Windows programs write their console output in the OEM code page, not
+/// UTF-8, so a strict UTF-8 read would replace every non-ASCII character with
+/// U+FFFD and lose the text (`schtasks` in Chinese reports "找不到" for a
+/// missing task). UTF-8 is tried first because some sources emit it.
+fn decode_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    decode_oem(bytes)
+}
+
+#[cfg(windows)]
+fn decode_oem(bytes: &[u8]) -> String {
+    // SAFETY: `GetOEMCP` takes no arguments and returns a code page number.
+    #[allow(unsafe_code)]
+    let code_page = unsafe { GetOEMCP() };
+    let length = bytes.len().min(i32::MAX as usize) as i32;
+    // SAFETY: the pointer and length describe the live `bytes` slice, the
+    // source is a `&[u8]` (so `*const i8` aliases it), and a null destination
+    // with zero width asks only for the required length.
+    #[allow(unsafe_code)]
+    let wide_length = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            bytes.as_ptr().cast(),
+            length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if wide_length <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut wide = vec![0u16; wide_length as usize];
+    // SAFETY: `wide` has exactly the capacity the previous call reported, and
+    // the source slice is unchanged.
+    #[allow(unsafe_code)]
+    let written = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            bytes.as_ptr().cast(),
+            length,
+            wide.as_mut_ptr(),
+            wide_length,
+        )
+    };
+    if written <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    String::from_utf16_lossy(&wide[..written as usize])
+}
+
+#[cfg(not(windows))]
+fn decode_oem(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetOEMCP() -> u32;
+    fn MultiByteToWideChar(
+        code_page: u32,
+        flags: u32,
+        bytes: *const i8,
+        length: i32,
+        wide: *mut u16,
+        wide_length: i32,
+    ) -> i32;
 }
 
 fn join_reader(handle: Option<thread::JoinHandle<String>>) -> ProviderResult<String> {
@@ -176,6 +252,28 @@ mod tests {
             runner.run(&request),
             Err(ProviderError::Unavailable { .. })
         ));
+    }
+
+    #[test]
+    fn utf8_output_is_kept_as_written() {
+        assert_eq!(decode_output("找不到".as_bytes()), "找不到");
+        assert_eq!(decode_output(b"plain ascii"), "plain ascii");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn oem_code_page_output_is_not_replaced_with_garbage() {
+        // "找不到" in code page 936 (Simplified Chinese OEM).
+        let bytes = [0xD5, 0xD2, 0xB2, 0xBB, 0xB5, 0xBD];
+        let decoded = decode_output(&bytes);
+        // SAFETY: `GetOEMCP` takes no arguments and returns a code page number.
+        #[allow(unsafe_code)]
+        let code_page = unsafe { GetOEMCP() };
+        if code_page == 936 {
+            assert_eq!(decoded, "找不到");
+        }
+        // Either way the bytes must not become replacement characters.
+        assert!(!decoded.contains('\u{FFFD}'));
     }
 
     #[test]

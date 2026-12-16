@@ -118,6 +118,27 @@ enum Health {
     Known(Vec<catalog::SourceStatus>),
 }
 
+/// Arca's own Task Scheduler task, as last read from this Windows account.
+enum SchedulerState {
+    /// Not read yet.
+    Idle,
+    /// A request is in flight.
+    Reading,
+    /// No task with Arca's name exists.
+    Missing,
+    /// The task exists.
+    Registered(arca_runtime::RegisteredTask),
+    /// The task could not be read or written; the text is Task Scheduler's own.
+    Failed(String),
+}
+
+/// A Task Scheduler change the user has confirmed but which has not run yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SchedulerIntent {
+    Register,
+    Remove,
+}
+
 /// The selected offering's detail pane.
 enum Detail {
     Closed,
@@ -297,6 +318,12 @@ pub(crate) struct Shell {
     closed_window: ClosedWindowMode,
     /// Notification-area icon, present only while tray mode is selected.
     tray: Option<Tray>,
+    /// Arca's own Task Scheduler task, as last read from this account.
+    scheduler: SchedulerState,
+    /// A confirmed Task Scheduler change that has not run yet.
+    scheduler_intent: Option<SchedulerIntent>,
+    /// The last Task Scheduler outcome, shown beside the mode controls.
+    scheduler_note: Option<String>,
 }
 
 impl Shell {
@@ -422,6 +449,9 @@ impl Shell {
             _appearance_observer: None,
             closed_window,
             tray: None,
+            scheduler: SchedulerState::Idle,
+            scheduler_intent: None,
+            scheduler_note: None,
         };
         Theme::change(
             if dark {
@@ -442,6 +472,9 @@ impl Shell {
         }));
         if shell.closed_window == ClosedWindowMode::Tray {
             shell.apply_closed_window(ClosedWindowMode::Tray, cx);
+        }
+        if shell.closed_window == ClosedWindowMode::Scheduler {
+            shell.refresh_scheduler(cx);
         }
         window.on_window_should_close(cx, |window, _cx| {
             if tray::active() {
@@ -1172,7 +1205,280 @@ impl Shell {
         self.preferences.set_closed_window(mode);
         self.persist_preferences(cx);
         self.apply_closed_window(mode, cx);
+        if mode == ClosedWindowMode::Scheduler {
+            self.refresh_scheduler(cx);
+        }
         cx.notify();
+    }
+
+    /// The task Arca would register for the current worker path and window.
+    fn scheduler_registration(&self) -> Option<arca_runtime::TaskRegistration> {
+        let worker = std::env::current_exe().ok()?;
+        arca_runtime::TaskRegistration::new(
+            &worker,
+            self.preferences.update_policy().window().start_minute(),
+        )
+        .ok()
+    }
+
+    /// Reads Arca's task off the UI thread; the machine is the only source of truth.
+    fn refresh_scheduler(&mut self, cx: &mut Context<Self>) {
+        self.scheduler = SchedulerState::Reading;
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async { arca_runtime::query_task(&arca_providers::SystemCommandRunner) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.scheduler = match outcome {
+                    arca_runtime::TaskQuery::Registered(task) => SchedulerState::Registered(task),
+                    arca_runtime::TaskQuery::Missing => SchedulerState::Missing,
+                    arca_runtime::TaskQuery::Unknown(message) => SchedulerState::Failed(message),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the user to confirm one scheduled-task change before anything runs.
+    fn ask_scheduler(&mut self, intent: SchedulerIntent, cx: &mut Context<Self>) {
+        self.scheduler_intent = Some(intent);
+        self.scheduler_note = None;
+        cx.notify();
+    }
+
+    fn cancel_scheduler(&mut self, cx: &mut Context<Self>) {
+        self.scheduler_intent = None;
+        cx.notify();
+    }
+
+    /// Applies the confirmed scheduled-task change, then re-reads the machine.
+    fn apply_scheduler(&mut self, intent: SchedulerIntent, cx: &mut Context<Self>) {
+        self.scheduler_intent = None;
+        let Some(registration) = self.scheduler_registration() else {
+            self.scheduler_note = Some(
+                self.t("The worker path could not be resolved, so no task was changed.")
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        };
+        self.scheduler = SchedulerState::Reading;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let runner = arca_providers::SystemCommandRunner;
+            match intent {
+                SchedulerIntent::Register => {
+                    arca_runtime::create_task(&runner, &registration).map(|_| ())
+                }
+                SchedulerIntent::Remove => arca_runtime::remove_task(&runner),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.scheduler_note = Some(match outcome {
+                    Ok(()) => shell
+                        .t(match intent {
+                            SchedulerIntent::Register => {
+                                "Task Scheduler accepted the registration."
+                            }
+                            SchedulerIntent::Remove => "Arca's scheduled task was removed.",
+                        })
+                        .to_owned(),
+                    Err(error) => i18n::fill(
+                        shell.t("Task Scheduler refused the request: {message}"),
+                        &[("message", &error.to_string())],
+                    ),
+                });
+                shell.refresh_scheduler(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// What the machine says about Arca's task, in one honest line.
+    fn scheduler_status_line(&self) -> String {
+        match &self.scheduler {
+            SchedulerState::Idle => self
+                .t("Arca has not read the scheduled task yet.")
+                .to_owned(),
+            SchedulerState::Reading => self.t("Reading Arca's scheduled task…").to_owned(),
+            SchedulerState::Missing => self
+                .t("No Arca task is registered in Task Scheduler.")
+                .to_owned(),
+            SchedulerState::Registered(task) => {
+                let matches_worker = self
+                    .scheduler_registration()
+                    .map(|registration| task.runs(&registration))
+                    .unwrap_or(false);
+                let command = task.command().unwrap_or("");
+                let boundary = task.start_boundary().unwrap_or("");
+                if matches_worker {
+                    i18n::fill(
+                        self.t("Registered: {command} runs the worker at {time}."),
+                        &[("command", command), ("time", boundary)],
+                    )
+                } else {
+                    i18n::fill(
+                        self.t("A task using Arca's name runs another program ({command}); Arca will not change it."),
+                        &[("command", command)],
+                    )
+                }
+            }
+            SchedulerState::Failed(message) => i18n::fill(
+                self.t("Task Scheduler could not be read: {message}"),
+                &[("message", message)],
+            ),
+        }
+    }
+
+    /// The exact `schtasks` invocation a confirmed change would run.
+    fn scheduler_command_preview(&self, intent: SchedulerIntent) -> Option<String> {
+        let args = match intent {
+            SchedulerIntent::Register => self.scheduler_registration()?.create_args(),
+            SchedulerIntent::Remove => arca_runtime::delete_args(),
+        };
+        Some(format!("schtasks.exe {}", args.join(" ")))
+    }
+
+    fn scheduler_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let mut controls = v_flex().max_w(px(640.)).gap_2().child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(self.scheduler_status_line()),
+        );
+        if let Some(intent) = self.scheduler_intent {
+            let command = self
+                .scheduler_command_preview(intent)
+                .unwrap_or_else(|| "schtasks.exe".to_owned());
+            controls = controls
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(self.t("This changes this Windows account's Task Scheduler:")),
+                )
+                .child(
+                    div()
+                        .font_family("Consolas")
+                        .text_xs()
+                        .child(command),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("scheduler-confirm")
+                                .small()
+                                .primary()
+                                .label(self.t("Confirm"))
+                                .on_click(cx.listener(
+                                    move |this: &mut Shell,
+                                          _: &ClickEvent,
+                                          _: &mut Window,
+                                          cx: &mut Context<Shell>| {
+                                        this.apply_scheduler(intent, cx);
+                                    },
+                                )),
+                        )
+                        .child(
+                            Button::new("scheduler-cancel")
+                                .small()
+                                .ghost()
+                                .label(self.t("Cancel"))
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.cancel_scheduler(cx);
+                                    },
+                                )),
+                        ),
+                );
+        } else {
+            let registered = matches!(self.scheduler, SchedulerState::Registered(_));
+            let can_register = self.scheduler_registration().is_some();
+            let mut row = h_flex().gap_2();
+            if matches!(self.scheduler, SchedulerState::Idle) {
+                row = row.child(
+                    Button::new("scheduler-check")
+                        .small()
+                        .ghost()
+                        .label(self.t("Check the task"))
+                        .on_click(cx.listener(
+                            |this: &mut Shell,
+                             _: &ClickEvent,
+                             _: &mut Window,
+                             cx: &mut Context<Shell>| {
+                                this.refresh_scheduler(cx);
+                            },
+                        )),
+                );
+            }
+            if can_register {
+                row = row.child(
+                    Button::new("scheduler-register")
+                        .small()
+                        .when(
+                            self.closed_window == ClosedWindowMode::Scheduler,
+                            |button| button.primary(),
+                        )
+                        .when(
+                            self.closed_window != ClosedWindowMode::Scheduler,
+                            |button| button.ghost(),
+                        )
+                        .label(if registered {
+                            self.t("Replace the registered task")
+                        } else {
+                            self.t("Register scheduled updates")
+                        })
+                        .on_click(cx.listener(
+                            |this: &mut Shell,
+                             _: &ClickEvent,
+                             _: &mut Window,
+                             cx: &mut Context<Shell>| {
+                                this.ask_scheduler(SchedulerIntent::Register, cx);
+                            },
+                        )),
+                );
+            } else {
+                row = row.child(div().text_xs().text_color(theme.muted_foreground).child(
+                    self.t("The worker path could not be resolved, so no task can be registered."),
+                ));
+            }
+            if registered {
+                row = row.child(
+                    Button::new("scheduler-remove")
+                        .small()
+                        .ghost()
+                        .label(self.t("Remove the task"))
+                        .on_click(cx.listener(
+                            |this: &mut Shell,
+                             _: &ClickEvent,
+                             _: &mut Window,
+                             cx: &mut Context<Shell>| {
+                                this.ask_scheduler(SchedulerIntent::Remove, cx);
+                            },
+                        )),
+                );
+            }
+            controls = controls.child(row);
+        }
+        if let Some(note) = &self.scheduler_note {
+            controls = controls.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note.clone()),
+            );
+        }
+        controls.into_any_element()
     }
 
     fn appearance_button(
@@ -3423,28 +3729,6 @@ impl Shell {
                             ),
                         )),
                 );
-                let task_spec = std::env::current_exe().ok().and_then(|path| {
-                    arca_runtime::TaskRegistration::new(
-                        &path,
-                        self.preferences.update_policy().window().start_minute(),
-                    )
-                    .ok()
-                });
-                panel = panel.child(
-                    div()
-                        .max_w(px(640.))
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(match &task_spec {
-                            Some(spec) => i18n::fill(
-                                self.t("Planned Task Scheduler task: {run} daily at {time}. Registration needs explicit authorization and is not verified in this build; nothing runs while Arca is closed."),
-                                &[("run", &spec.task_run()), ("time", &spec.start_time())],
-                            ),
-                            None => self
-                                .t("Task Scheduler mode is unavailable: the worker path could not be resolved.")
-                                .to_owned(),
-                        }),
-                );
                 panel = panel.child(
                     div()
                         .pt_4()
@@ -3641,9 +3925,40 @@ impl Shell {
                         ),
                 );
                 panel = panel.child(
+                    h_flex()
+                        .max_w(px(640.))
+                        .gap_3()
+                        .items_center()
+                        .child(div().text_sm().child(
+                            self.t("Scheduled mode runs the same checks without an open window."),
+                        ))
+                        .child(
+                            Button::new("window-scheduler")
+                                .small()
+                                .when(
+                                    self.closed_window == ClosedWindowMode::Scheduler,
+                                    |button| button.primary(),
+                                )
+                                .when(
+                                    self.closed_window != ClosedWindowMode::Scheduler,
+                                    |button| button.ghost(),
+                                )
+                                .label(self.t("Scheduled"))
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.set_closed_window(ClosedWindowMode::Scheduler, cx);
+                                    },
+                                )),
+                        ),
+                );
+                panel = panel.child(self.scheduler_controls(cx));
+                panel = panel.child(
                     div().pt_1().text_xs().text_color(theme.muted_foreground).child(
                         self.t(
-                            "Scheduled-task mode needs an explicit registration step and is not enabled in this build.",
+                            "Registering changes this Windows account's scheduled tasks. Arca creates only its own task, runs it as the current user, and never elevates it.",
                         ),
                     ),
                 );

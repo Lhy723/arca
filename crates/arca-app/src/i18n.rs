@@ -346,9 +346,6 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Automatic installation is off until you turn it on. Arca only updates software it observed a manager owning, inside the maintenance window, and skips anything needing a prompt, new terms or a running app." => {
                 "自动安装默认关闭。Arca 只在维护时间窗内更新它观测到由某个管理器拥有的软件，并跳过需要交互、新条款或需先关闭应用的项。"
             }
-            "Tray and Task Scheduler modes arrive with the updater milestone; nothing runs while Arca is closed in this build." => {
-                "托盘与任务计划程序模式将在更新程序里程碑提供；此版本在 Arca 关闭时不会运行任何任务。"
-            }
             "Arca uses the managers already installed on this device. It never installs or repairs one silently: the official steps below are yours to run." => {
                 "Arca 使用本机已安装的包管理器，绝不静默安装或修复：下方为官方步骤，由你自行执行。"
             }
@@ -366,11 +363,39 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "正在对 {id} 执行 {kind}。WinGet 无法报告可靠进度。"
             }
             "{kind} {id}: {state}{message}" => "{kind} {id}：{state}{message}",
-            "Planned Task Scheduler task: {run} daily at {time}. Registration needs explicit authorization and is not verified in this build; nothing runs while Arca is closed." => {
-                "计划中的任务计划程序任务：{run}，每天 {time} 运行。注册需要明确授权，本版本尚未验证；Arca 关闭时不会运行任何内容。"
+            "Scheduled mode runs the same checks without an open window." => {
+                "计划模式在没有打开窗口时执行同样的检查。"
             }
-            "Task Scheduler mode is unavailable: the worker path could not be resolved." => {
-                "任务计划程序模式不可用：无法解析工作进程路径。"
+            "Scheduled" => "计划",
+            "Confirm" => "确认",
+            "Check the task" => "检查任务",
+            "Arca has not read the scheduled task yet." => "Arca 尚未读取计划任务。",
+            "Reading Arca's scheduled task…" => "正在读取 Arca 的计划任务…",
+            "No Arca task is registered in Task Scheduler." => "任务计划程序中未注册 Arca 任务。",
+            "Registered: {command} runs the worker at {time}." => {
+                "已注册：{command} 将在 {time} 运行工作进程。"
+            }
+            "A task using Arca's name runs another program ({command}); Arca will not change it." => {
+                "使用 Arca 名称的任务运行的是其他程序（{command}）；Arca 不会更改它。"
+            }
+            "Task Scheduler could not be read: {message}" => "无法读取任务计划程序：{message}",
+            "This changes this Windows account's Task Scheduler:" => {
+                "这将更改此 Windows 帐户的任务计划程序："
+            }
+            "Replace the registered task" => "替换已注册的任务",
+            "Register scheduled updates" => "注册计划更新",
+            "The worker path could not be resolved, so no task can be registered." => {
+                "无法解析工作进程路径，因此无法注册任务。"
+            }
+            "The worker path could not be resolved, so no task was changed." => {
+                "无法解析工作进程路径，因此未更改任务。"
+            }
+            "Remove the task" => "移除任务",
+            "Task Scheduler accepted the registration." => "任务计划程序已接受注册。",
+            "Arca's scheduled task was removed." => "Arca 的计划任务已移除。",
+            "Task Scheduler refused the request: {message}" => "任务计划程序拒绝了请求：{message}",
+            "Registering changes this Windows account's scheduled tasks. Arca creates only its own task, runs it as the current user, and never elevates it." => {
+                "注册会更改此 Windows 帐户的计划任务。Arca 只创建自己的任务，以当前用户身份运行，且从不提升权限。"
             }
             "WinGet · Store · Scoop" => "WinGet · 应用商店 · Scoop",
             "Bundled identity mappings were not applied: {error}" => {
