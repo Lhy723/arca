@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/arca-app", "crates/arca-core"]
+members = ["crates/arca-app", "crates/arca-core", "crates/arca-providers"]
 
 [workspace.package]
 version = "0.0.0"
@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 gpui-kit = "1.0.0"
 thiserror = "2"
+unicode-width = "0.2"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

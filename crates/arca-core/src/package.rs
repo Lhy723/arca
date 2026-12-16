@@ -160,6 +160,7 @@ impl PackageRef {
 pub struct CatalogApp {
     display_name: String,
     summary: Option<String>,
+    version: Option<String>,
     refs: Vec<PackageRef>,
 }
 
@@ -174,6 +175,7 @@ impl CatalogApp {
         Ok(Self {
             display_name: display_name.into(),
             summary: None,
+            version: None,
             refs,
         })
     }
@@ -188,6 +190,16 @@ impl CatalogApp {
 
     pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
         self.summary = Some(summary.into());
+        self
+    }
+
+    /// The version this source currently offers, when the source reports one.
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    pub fn with_version(mut self, version: impl Into<String>) -> Self {
+        self.version = Some(version.into());
         self
     }
 
@@ -278,5 +290,14 @@ mod tests {
         assert_eq!(app.refs().len(), 1);
         assert_eq!(app.display_name(), "Git");
         assert!(app.summary().is_none());
+        assert!(app.version().is_none());
+    }
+
+    #[test]
+    fn catalog_app_carries_a_source_reported_version_hint() {
+        let app = CatalogApp::new("Git", vec![package_ref()])
+            .unwrap()
+            .with_version("2.56.1.2");
+        assert_eq!(app.version(), Some("2.56.1.2"));
     }
 }

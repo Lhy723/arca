@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
+arca-core = { path = "../arca-core" }
+arca-providers = { path = "../arca-providers" }
 
 [lints]
 workspace = true

@@ -1,12 +1,14 @@
-//! M0 feasibility shell: sidebar navigation, search input, virtualized list,
-//! theme switching and window material selection.
+//! Simple shell: sidebar navigation, search input, virtualized results, theme
+//! switching and window material selection.
 //!
-//! Every list row is synthetic fixture data (see `fixture.rs`); nothing here
-//! talks to a package manager or represents a real catalog.
+//! Search runs the read-only WinGet adapter off the UI thread. Rows are real
+//! community-source results; this shell never installs, updates or removes
+//! anything.
 
 use std::ops::Range;
 use std::rc::Rc;
 
+use arca_core::{CatalogApp, ProviderHealth};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -21,7 +23,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::fixture::{self, FixtureRow};
+use crate::catalog;
 use crate::material::Material;
 
 /// Top-level navigation destinations of the shell.
@@ -68,6 +70,29 @@ fn nav_item(section: Section, active: bool, cx: &mut Context<Shell>) -> SidebarM
         ))
 }
 
+/// What the catalog pane currently shows.
+enum Catalog {
+    Idle,
+    Loading {
+        query: String,
+    },
+    Ready {
+        query: String,
+        apps: Vec<CatalogApp>,
+    },
+    Failed {
+        query: String,
+        message: String,
+    },
+}
+
+/// Source health, as last observed off the UI thread.
+enum Health {
+    Probing,
+    Known(ProviderHealth),
+    Failed(String),
+}
+
 pub(crate) struct Shell {
     section: Section,
     collapsed: bool,
@@ -75,11 +100,10 @@ pub(crate) struct Shell {
     material: Material,
     search: Entity<InputState>,
     _search_subscription: Subscription,
-    /// Lowercased filter text currently applied to `visible`.
-    query: String,
-    rows: Vec<FixtureRow>,
-    /// Indices into `rows` that match `query`, in display order.
-    visible: Vec<usize>,
+    catalog: Catalog,
+    health: Health,
+    /// Incremented per submitted search; completions for older queries are dropped.
+    generation: u64,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     list_scroll: VirtualListScrollHandle,
 }
@@ -93,30 +117,27 @@ impl Shell {
              _: Entity<InputState>,
              event: &InputEvent,
              cx: &mut Context<Shell>| {
-                if matches!(event, InputEvent::Change) {
-                    this.apply_filter(cx);
-                    cx.notify();
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.search_now(cx);
                 }
             },
         );
 
-        let rows = fixture::rows();
-        let visible: Vec<usize> = (0..rows.len()).collect();
-        let item_sizes = fixture::item_sizes(visible.len());
-
-        Self {
+        let mut shell = Self {
             section: Section::Discover,
             collapsed: false,
             dark: false,
             material: Material::Solid,
             search,
             _search_subscription: subscription,
-            query: String::new(),
-            rows,
-            visible,
-            item_sizes,
+            catalog: Catalog::Idle,
+            health: Health::Probing,
+            generation: 0,
+            item_sizes: catalog::item_sizes(0),
             list_scroll: VirtualListScrollHandle::new(),
-        }
+        };
+        shell.probe_source(cx);
+        shell
     }
 
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
@@ -124,12 +145,41 @@ impl Shell {
         if query == self.query {
             return;
         }
-        self.query = query;
-        self.visible = fixture::filter_indices(&self.rows, &self.query);
-        self.item_sizes = fixture::item_sizes(self.visible.len());
-        if !self.visible.is_empty() {
-            self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
-        }
+        self.generation += 1;
+        let generation = self.generation;
+        self.catalog = Catalog::Loading {
+            query: query.clone(),
+        };
+        self.item_sizes = catalog::item_sizes(0);
+        cx.notify();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { catalog::search(query) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if shell.generation != generation {
+                    return;
+                }
+                shell.catalog = match outcome.result {
+                    Ok(apps) => {
+                        shell.item_sizes = catalog::item_sizes(apps.len());
+                        shell.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        Catalog::Ready {
+                            query: outcome.query,
+                            apps,
+                        }
+                    }
+                    Err(error) => Catalog::Failed {
+                        query: outcome.query,
+                        message: error.to_string(),
+                    },
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -193,7 +243,7 @@ impl Shell {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("M0 feasibility"),
+                                .child("Early preview"),
                         ),
                 )
             });
@@ -263,7 +313,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("M0 feasibility shell · synthetic rows only"),
+                        .child("Read-only WinGet community source · no installs"),
                 )
         });
 
@@ -281,18 +331,7 @@ impl Shell {
 
     fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let section = self.section;
-        let status = if self.query.is_empty() {
-            format!(
-                "{} synthetic fixture rows · not catalog data",
-                self.rows.len()
-            )
-        } else {
-            format!(
-                "{} of {} synthetic fixture rows match the filter",
-                self.visible.len(),
-                self.rows.len()
-            )
-        };
+        let status = self.status_line();
 
         v_flex()
             .w_full()
@@ -366,10 +405,12 @@ impl Shell {
             )
     }
 
-    fn row_element(row: &FixtureRow, theme: &Theme) -> impl IntoElement + use<> {
+    fn row_element(app: &CatalogApp, theme: &Theme) -> impl IntoElement + use<> {
+        let package = &app.refs()[0];
+        let version = app.version().unwrap_or("version unknown");
         h_flex()
             .w_full()
-            .h(px(fixture::ROW_HEIGHT))
+            .h(px(catalog::ROW_HEIGHT))
             .px(px(24.))
             .gap_3()
             .items_center()
@@ -387,7 +428,7 @@ impl Shell {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(row.title.clone()),
+                            .child(app.display_name().to_owned()),
                     )
                     .child(
                         div()
@@ -398,23 +439,59 @@ impl Shell {
             )
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let item_sizes = self.item_sizes.clone();
-        v_virtual_list(
-            cx.entity(),
-            "fixture-list",
-            item_sizes,
-            |this: &mut Shell, range: Range<usize>, _: &mut Window, cx: &mut Context<Shell>| {
-                range
-                    .map(|index| {
-                        let row = &this.rows[this.visible[index]];
-                        Shell::row_element(row, cx.theme()).into_any_element()
-                    })
-                    .collect::<Vec<AnyElement>>()
-            },
-        )
-        .track_scroll(&self.list_scroll)
+    fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        match &self.catalog {
+            Catalog::Ready { apps, .. } if !apps.is_empty() => {
+                let item_sizes = self.item_sizes.clone();
+                v_virtual_list(
+                    cx.entity(),
+                    "catalog-list",
+                    item_sizes,
+                    |this: &mut Shell,
+                     range: Range<usize>,
+                     _: &mut Window,
+                     cx: &mut Context<Shell>| {
+                        let Catalog::Ready { apps, .. } = &this.catalog else {
+                            return Vec::new();
+                        };
+                        range
+                            .map(|index| {
+                                Shell::row_element(&apps[index], cx.theme()).into_any_element()
+                            })
+                            .collect::<Vec<AnyElement>>()
+                    },
+                )
+                .track_scroll(&self.list_scroll)
+                .into_any_element()
+            }
+            Catalog::Ready { query, .. } => {
+                empty_pane(theme, format!("No packages matched \"{query}\"."))
+            }
+            Catalog::Loading { query } => empty_pane(theme, format!("Searching \"{query}\"…")),
+            Catalog::Failed { message, .. } => empty_pane(theme, message.clone()),
+            Catalog::Idle => empty_pane(
+                theme,
+                "Search the WinGet community source. Results come from winget; nothing is installed.",
+            ),
+        }
     }
+}
+
+/// A muted, centered message for an empty or pending pane.
+fn empty_pane(theme: &Theme, message: impl Into<gpui_kit::SharedString>) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(24.))
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(message.into()),
+        )
+        .into_any_element()
 }
 
 impl Render for Shell {
@@ -422,7 +499,7 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         let sidebar = self.render_sidebar(&theme, cx);
         let header = self.render_header(&theme, cx);
-        let list = self.render_list(cx);
+        let list = self.render_list(&theme, cx);
 
         let main = v_flex()
             .flex_1()

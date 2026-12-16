@@ -1,0 +1,6 @@
+Name                 Id                       Version
+-----------------------------------------------------
+GitTools GitVersion  GitTools.GitVersion      7.0.1
+GitTower GitFlowNext GitTower.GitFlowNext     2.0.0
+Thermal              gitthermal.thermal       0.0.4
+git-remote-gittuf    gittuf.git-remote-gittuf 0.16.0

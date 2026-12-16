@@ -248,8 +248,8 @@ Goal: resolve the risks before building a large UI or repository.
 
 Goal: one real end-to-end workflow from search to verified installation rather than many disconnected screens.
 
-- [ ] Implement core types, provider port, fake provider, and tests; wire app actions to services and a simple shell.
-- [ ] Implement WinGet detection, configured source enumeration, search, details, and initial inventory. Explicitly distinguish provider failure from no results.
+- [x] Implement core types, provider port, fake provider, and tests; wire app actions to services and a simple shell.
+- [x] Implement WinGet detection, configured source enumeration, search, details, and initial inventory. Explicitly distinguish provider failure from no results.
 - [ ] Implement one install/update/uninstall workflow through exact package identity, consent, typed jobs, and inventory reconciliation.
 - [ ] Show visible success/failure, indeterminate progress when needed, provider unavailable/offline state, and actionable diagnostics.
 - [ ] Test malformed output, wrong/ambiguous IDs, missing manager, no-network, canceled operation and failure; test actual install/update/uninstall only in an authorized disposable Windows environment.

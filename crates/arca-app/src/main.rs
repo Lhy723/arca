@@ -1,7 +1,7 @@
-//! Arca desktop entry point (M0 platform feasibility shell).
+//! Arca desktop entry point.
 
 mod assets;
-mod fixture;
+mod catalog;
 mod material;
 mod shell;
 
