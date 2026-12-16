@@ -297,12 +297,27 @@ pub(crate) struct SourceUpdates {
     pub(crate) result: ProviderResult<Vec<AvailableUpdate>>,
 }
 
-/// Checks every source that claims update support.
+/// The sources that declare update support.
+fn update_kinds() -> Vec<ProviderKind> {
+    [
+        ProviderKind::Winget,
+        ProviderKind::MsStore,
+        ProviderKind::Scoop,
+    ]
+    .into_iter()
+    .filter(|kind| arca_providers::declared_capabilities(*kind).check_updates)
+    .collect()
+}
+
+/// Checks every source that declares update support.
 pub(crate) fn updates() -> Vec<SourceUpdates> {
-    vec![SourceUpdates {
-        label: "WinGet",
-        result: WingetProvider::new(SystemCommandRunner).updates(),
-    }]
+    update_kinds()
+        .into_iter()
+        .map(|kind| SourceUpdates {
+            label: label_of(kind),
+            result: Source::for_kind(kind).and_then(|source| source.updates()),
+        })
+        .collect()
 }
 
 fn health_of<P: PackageProvider>(provider: P) -> ProviderHealth {
@@ -327,6 +342,11 @@ fn broken(reason: &str) -> SourceStatus {
 mod tests {
     use super::*;
     use arca_core::{PackageId, PackageRef, ProviderKind, SourceId};
+
+    #[test]
+    fn only_sources_that_declare_update_checks_are_asked() {
+        assert_eq!(update_kinds(), vec![ProviderKind::Winget]);
+    }
 
     #[test]
     fn row_geometry_matches_the_requested_count() {

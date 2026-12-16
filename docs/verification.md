@@ -75,6 +75,7 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Localized console text stays readable | **test** `runner.rs::utf8_output_is_kept_as_written`, `oem_code_page_output_is_not_replaced_with_garbage` |
 | A row never offers an operation its source refuses | **test** `shell.rs::a_row_only_offers_uninstall_when_the_source_can`, `providers::tests::only_winget_community_declares_uninstall` |
 | Every declaring source contributes observed inventory | **test** `catalog.rs::inventory_merges_sources_and_reports_only_real_failures`; **host** Library header `103 installed package(s)` with a `brotli · 1.2.1 · main · user scope · observed by scoop` row |
+| Update checks go only to sources that declare them | **test** `catalog.rs::only_sources_that_declare_update_checks_are_asked`, `providers::tests::only_winget_community_declares_uninstall` |
 | Window materials actually composite the desktop | **host** desktop-capture pixels at 175 %: Solid `(10,10,10)`, Acrylic `(47,47,47)`, Mica `(34,35,35)`–`(91,92,94)` for the same window region |
 
 ## Blocked work
