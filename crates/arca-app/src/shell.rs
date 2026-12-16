@@ -3083,10 +3083,18 @@ impl Shell {
             }
             Tasks::Ready(records) => {
                 let mut list = v_flex().id("tasks-list").gap_2().overflow_y_scroll();
+                let now = now_unix();
                 for record in records {
                     let version = record.version.clone().unwrap_or_else(|| "—".to_owned());
                     let message = self.task_message(record.message.as_deref().unwrap_or_default());
                     let state = self.task_state(&record.state).to_owned();
+                    let age = cache_age(self.language, now, record.at_unix);
+                    let state_color = match task_tone(&record.state) {
+                        TaskTone::Positive => theme.success,
+                        TaskTone::Negative => theme.danger,
+                        TaskTone::Busy => theme.warning,
+                        TaskTone::Neutral => theme.muted_foreground,
+                    };
                     list = list.child(
                         v_flex()
                             .gap_1()
@@ -3108,22 +3116,22 @@ impl Shell {
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
                                             .child(format!("{} · {version}", record.provider)),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(age),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(if record.state == "failed" {
-                                        theme.danger
-                                    } else {
-                                        theme.muted_foreground
-                                    })
-                                    .child(if message.is_empty() {
-                                        state
-                                    } else {
-                                        format!("{state} · {message}")
-                                    }),
-                            ),
+                            .child(div().text_xs().text_color(state_color).child(
+                                if message.is_empty() {
+                                    state
+                                } else {
+                                    format!("{state} · {message}")
+                                },
+                            )),
                     );
                 }
                 content = content.child(list);
@@ -4572,6 +4580,25 @@ fn is_openable_url(value: &str) -> bool {
 }
 
 /// Official, documented recovery path for one package manager.
+/// What a record's state means to a reader: a finished success is not the same
+/// news as a failure, and a pass that has not finished is not news yet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TaskTone {
+    Positive,
+    Negative,
+    Busy,
+    Neutral,
+}
+
+fn task_tone(state: &str) -> TaskTone {
+    match state {
+        "succeeded" => TaskTone::Positive,
+        "failed" => TaskTone::Negative,
+        "running" | "queued" => TaskTone::Busy,
+        _ => TaskTone::Neutral,
+    }
+}
+
 /// What starting from scratch costs, for a provider that is missing or broken:
 /// the prerequisite, the change it makes, and the official step. The probe's
 /// own message leads, so the user reads why before what.
@@ -4870,9 +4897,10 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{
-        DetailOffer, EscapeAction, Language, LibraryFilter, Section, Updates, advance_selection,
-        detail_offer, escape_action, installed_in, instance_visible, is_openable_url,
-        lists_to_reload, setup_lines, shifted_window, store_page_url, uninstall_available,
+        DetailOffer, EscapeAction, Language, LibraryFilter, Section, TaskTone, Updates,
+        advance_selection, detail_offer, escape_action, installed_in, instance_visible,
+        is_openable_url, lists_to_reload, setup_lines, shifted_window, store_page_url, task_tone,
+        uninstall_available,
     };
     use arca_core::{
         InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
@@ -4954,6 +4982,16 @@ mod tests {
         assert_eq!(lists_to_reload(Section::Discover), (true, false));
         assert_eq!(lists_to_reload(Section::Tasks), (true, false));
         assert_eq!(lists_to_reload(Section::Settings), (true, false));
+    }
+
+    #[test]
+    fn a_state_earns_the_colour_its_news_deserves() {
+        assert_eq!(task_tone("succeeded"), TaskTone::Positive);
+        assert_eq!(task_tone("failed"), TaskTone::Negative);
+        assert_eq!(task_tone("running"), TaskTone::Busy);
+        assert_eq!(task_tone("queued"), TaskTone::Busy);
+        assert_eq!(task_tone("waiting"), TaskTone::Neutral);
+        assert_eq!(task_tone("canceled"), TaskTone::Neutral);
     }
 
     #[test]
