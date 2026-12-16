@@ -4283,13 +4283,6 @@ impl Shell {
                                 "down" => this.move_selection(1, cx),
                                 "up" => this.move_selection(-1, cx),
                                 "enter" => this.activate_selection(cx),
-                                "escape" => {
-                                    if matches!(this.action, Action::Confirming { .. }) {
-                                        this.cancel_action(cx);
-                                    } else {
-                                        this.close_details(cx);
-                                    }
-                                }
                                 _ => {}
                             }
                         },
@@ -4535,6 +4528,24 @@ fn instance_visible(
     }
 }
 
+/// What Escape means right now; a pending confirmation always wins.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EscapeAction {
+    CancelConfirmation,
+    CloseDetails,
+    Nothing,
+}
+
+fn escape_action(confirming: bool, detail_open: bool) -> EscapeAction {
+    if confirming {
+        EscapeAction::CancelConfirmation
+    } else if detail_open {
+        EscapeAction::CloseDetails
+    } else {
+        EscapeAction::Nothing
+    }
+}
+
 /// Whether a Library row may offer an uninstall for this source.
 ///
 /// A source whose adapter cannot uninstall must not present the operation at
@@ -4605,6 +4616,26 @@ impl Render for Shell {
                     handle.focus(window, cx);
                 },
             ))
+            .on_key_down(cx.listener(
+                |this: &mut Shell,
+                 event: &KeyDownEvent,
+                 _: &mut Window,
+                 cx: &mut Context<Shell>| {
+                    if event.keystroke.key != "escape" {
+                        return;
+                    }
+                    // Escape must reach this even when a button holds focus:
+                    // a pending confirmation is the one thing it cancels first.
+                    match escape_action(
+                        matches!(this.action, Action::Confirming { .. }),
+                        !matches!(this.detail, Detail::Closed),
+                    ) {
+                        EscapeAction::CancelConfirmation => this.cancel_action(cx),
+                        EscapeAction::CloseDetails => this.close_details(cx),
+                        EscapeAction::Nothing => {}
+                    }
+                },
+            ))
             .child(sidebar)
             .child(main)
             .when(has_detail, |row| row.child(detail))
@@ -4614,8 +4645,9 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{
-        DetailOffer, LibraryFilter, Updates, advance_selection, detail_offer, installed_in,
-        instance_visible, is_openable_url, shifted_window, store_page_url, uninstall_available,
+        DetailOffer, EscapeAction, LibraryFilter, Updates, advance_selection, detail_offer,
+        escape_action, installed_in, instance_visible, is_openable_url, shifted_window,
+        store_page_url, uninstall_available,
     };
     use arca_core::{
         InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
@@ -4800,6 +4832,14 @@ mod tests {
             detail_offer(false, &capabilities(false, false)),
             DetailOffer::ReadOnly
         );
+    }
+
+    #[test]
+    fn escape_cancels_a_confirmation_before_it_closes_the_pane() {
+        assert_eq!(escape_action(true, true), EscapeAction::CancelConfirmation);
+        assert_eq!(escape_action(true, false), EscapeAction::CancelConfirmation);
+        assert_eq!(escape_action(false, true), EscapeAction::CloseDetails);
+        assert_eq!(escape_action(false, false), EscapeAction::Nothing);
     }
 
     #[test]
