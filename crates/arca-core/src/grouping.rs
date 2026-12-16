@@ -313,6 +313,29 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_refs_merge_once_and_order_is_stable() {
+        let git = package(ProviderKind::Winget, "winget", "Git.Git");
+        let store = package(ProviderKind::MsStore, "msstore", "9NKSQGP7F2NH");
+        let mut registry = IdentityRegistry::new(1);
+        registry
+            .add_bundled(key("git"), Some("Git".to_owned()), git.clone())
+            .unwrap();
+        registry
+            .add_bundled(key("git"), Some("Git".to_owned()), store.clone())
+            .unwrap();
+
+        let grouped = registry.group(vec![
+            app("Unmapped", vec![package(ProviderKind::Scoop, "main", "z")]),
+            app("Git", vec![git.clone(), store]),
+            app("Git", vec![git]),
+        ]);
+
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].display_name(), "Unmapped");
+        assert_eq!(grouped[1].refs().len(), 2);
+    }
+
+    #[test]
     fn overrides_can_be_reset() {
         let package = package(ProviderKind::Winget, "winget", "A");
         let mut registry = IdentityRegistry::new(1);
