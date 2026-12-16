@@ -137,6 +137,11 @@ impl IdentityRegistry {
             .find(|entry| same_package(&entry.package, package))
     }
 
+    /// The mapping key that a per-app override would use for this offering.
+    pub fn override_key_for(&self, package: &PackageRef) -> Option<&CanonicalKey> {
+        self.canonical_for(package).map(|entry| &entry.canonical)
+    }
+
     /// Merges only registry-approved identities; keeps every other app apart.
     pub fn group(&self, apps: Vec<CatalogApp>) -> Vec<CatalogApp> {
         let mut merged: Vec<CatalogApp> = Vec::new();

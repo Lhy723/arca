@@ -9,10 +9,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use arca_core::{
-    CatalogApp, CatalogDetails, Consent, InstallScope, InstalledInstance, OperationKind,
-    OperationRequest, Ownership, PackageRef, ProviderCapabilities, ProviderHealth,
+    CatalogApp, CatalogDetails, ChoiceReason, Consent, IdentityRegistry, InstallScope,
+    InstalledInstance, OperationKind, OperationRequest, Ownership, PackageRef,
+    ProviderCapabilities, ProviderHealth, Selection, select,
 };
 use arca_service::{JobOutcome, OperationService};
+use arca_storage::{CatalogCache, CatalogStore, PreferenceStore, Preferences};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -84,6 +86,8 @@ enum Catalog {
         query: String,
         apps: Vec<CatalogApp>,
         failures: Vec<catalog::SourceFailure>,
+        /// When these results came from the offline cache instead of live sources.
+        cached_at: Option<u64>,
     },
     Failed {
         query: String,
@@ -106,6 +110,11 @@ enum Detail {
     Ready {
         details: CatalogDetails,
         capabilities: ProviderCapabilities,
+    },
+    /// Several offerings exist but policy cannot pick one without a decision.
+    ChoiceNeeded {
+        app: CatalogApp,
+        reason: ChoiceReason,
     },
     Failed {
         message: String,
@@ -131,7 +140,11 @@ enum Action {
 enum Library {
     Idle,
     Loading,
-    Ready(Vec<InstalledInstance>),
+    Ready {
+        instances: Vec<InstalledInstance>,
+        /// When this inventory came from the offline cache.
+        cached_at: Option<u64>,
+    },
     Failed(String),
 }
 
@@ -153,14 +166,24 @@ pub(crate) struct Shell {
     detail_generation: u64,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     list_scroll: VirtualListScrollHandle,
+    /// Identity mappings used to group offerings from different sources.
+    registry: IdentityRegistry,
+    /// Source ranking and per-app overrides, loaded from user preferences.
+    preferences: Preferences,
+    /// Why persisted preferences could not be loaded, if they could not.
+    preference_warning: Option<String>,
+    /// Last observed searches and inventory, usable while sources are offline.
+    cache: CatalogCache,
+    /// Where the cache is written; `None` when no local app data directory exists.
+    cache_store: Option<CatalogStore>,
+    /// Why the cache could not be loaded or cannot be persisted.
+    cache_warning: Option<String>,
 }
 
 impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search WinGet, Microsoft Store and Scoop, then press Enter")
-        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search WinGet, Store and Scoop…"));
         let subscription = cx.subscribe(
             &search,
             |this: &mut Shell,
@@ -172,6 +195,30 @@ impl Shell {
                 }
             },
         );
+
+        let bundled = arca_storage::bundled_mappings();
+        let registry = bundled.registry().clone();
+        let (preferences, preference_warning) = match PreferenceStore::default_location() {
+            Some(store) => match store.load() {
+                Ok(preferences) => (preferences, None),
+                Err(error) => (Preferences::default(), Some(error.to_string())),
+            },
+            None => (
+                Preferences::default(),
+                Some("No user profile directory was found; preferences will not persist.".into()),
+            ),
+        };
+        let cache_store = CatalogStore::default_location();
+        let (cache, cache_warning) = match &cache_store {
+            Some(store) => match store.load() {
+                Ok(cache) => (cache, None),
+                Err(error) => (CatalogCache::default(), Some(error.to_string())),
+            },
+            None => (
+                CatalogCache::default(),
+                Some("No local app data directory was found; offline results are disabled.".into()),
+            ),
+        };
 
         let mut shell = Self {
             section: Section::Discover,
@@ -189,6 +236,12 @@ impl Shell {
             detail_generation: 0,
             item_sizes: catalog::item_sizes(0),
             list_scroll: VirtualListScrollHandle::new(),
+            registry,
+            preferences,
+            preference_warning,
+            cache,
+            cache_store,
+            cache_warning,
         };
         shell.probe_source(cx);
         shell
@@ -221,9 +274,10 @@ impl Shell {
         self.item_sizes = catalog::item_sizes(0);
         cx.notify();
 
+        let registry = self.registry.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { catalog::search(query) });
+            .spawn(async move { catalog::search(query, &registry) });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
@@ -231,22 +285,42 @@ impl Shell {
                     return;
                 }
                 if outcome.apps.is_empty() && !outcome.failures.is_empty() {
-                    shell.catalog = Catalog::Failed {
-                        query: outcome.query,
-                        message: outcome
-                            .failures
-                            .iter()
-                            .map(|failure| format!("{}: {}", failure.label, failure.message))
-                            .collect::<Vec<_>>()
-                            .join(" · "),
-                    };
+                    if let Some(cached) = shell.cache.cached_search(&outcome.query) {
+                        shell.item_sizes = catalog::item_sizes(cached.apps.len());
+                        shell.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        shell.catalog = Catalog::Ready {
+                            query: outcome.query,
+                            apps: cached.apps,
+                            failures: outcome.failures,
+                            cached_at: Some(cached.observed_at_unix),
+                        };
+                    } else {
+                        shell.catalog = Catalog::Failed {
+                            query: outcome.query,
+                            message: outcome
+                                .failures
+                                .iter()
+                                .map(|failure| format!("{}: {}", failure.label, failure.message))
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                        };
+                    }
                 } else {
                     shell.item_sizes = catalog::item_sizes(outcome.apps.len());
                     shell.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    // Only a coherent, complete snapshot may replace the cache: a partial
+                    // result would silently drop the offerings of the failed sources.
+                    if outcome.failures.is_empty() && !outcome.apps.is_empty() {
+                        shell
+                            .cache
+                            .record_search(&outcome.query, now_unix(), &outcome.apps);
+                        shell.persist_cache(cx);
+                    }
                     shell.catalog = Catalog::Ready {
                         query: outcome.query,
                         apps: outcome.apps,
                         failures: outcome.failures,
+                        cached_at: None,
                     };
                 }
                 cx.notify();
@@ -274,8 +348,34 @@ impl Shell {
         let Catalog::Ready { apps, .. } = &self.catalog else {
             return;
         };
-        let Some(package) = apps.get(index).and_then(|app| app.refs().first()).cloned() else {
+        let Some(app) = apps.get(index).cloned() else {
             return;
+        };
+        let Some(first) = app.refs().first() else {
+            return;
+        };
+        let per_app = self
+            .registry
+            .override_key_for(first)
+            .and_then(|key| self.preferences.per_app_override(key.as_str()))
+            .cloned();
+        let package = match select(
+            app.refs(),
+            self.preferences.source_priority(),
+            None,
+            per_app.as_ref(),
+        ) {
+            Selection::Selected(package) => package.clone(),
+            Selection::NeedsChoice { reason } => {
+                self.detail_generation += 1;
+                self.detail = Detail::ChoiceNeeded {
+                    app: app.clone(),
+                    reason,
+                };
+                self.action = Action::None;
+                cx.notify();
+                return;
+            }
         };
 
         self.detail_generation += 1;
@@ -387,8 +487,21 @@ impl Shell {
             let outcome = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
                 shell.library = match outcome {
-                    Ok(instances) => Library::Ready(instances),
-                    Err(error) => Library::Failed(error.to_string()),
+                    Ok(instances) => {
+                        shell.cache.record_inventory(now_unix(), &instances);
+                        shell.persist_cache(cx);
+                        Library::Ready {
+                            instances,
+                            cached_at: None,
+                        }
+                    }
+                    Err(error) => match shell.cache.cached_inventory() {
+                        Some(cached) => Library::Ready {
+                            instances: cached.instances,
+                            cached_at: Some(cached.observed_at_unix),
+                        },
+                        None => Library::Failed(error.to_string()),
+                    },
                 };
                 cx.notify();
             });
@@ -527,7 +640,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Read-only sources · installs not exposed yet"),
+                        .child("WinGet installs · others read-only"),
                 )
         });
 
@@ -541,6 +654,19 @@ impl Shell {
             .child(browse)
             .child(manage)
             .footer(footer)
+    }
+
+    /// Writes the cache off the UI thread; failures leave the previous file intact.
+    fn persist_cache(&self, cx: &mut Context<Self>) {
+        let Some(store) = self.cache_store.clone() else {
+            return;
+        };
+        let cache = self.cache.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = store.save(&cache);
+            })
+            .detach();
     }
 
     fn status_line(&self) -> String {
@@ -567,13 +693,20 @@ impl Shell {
                     query,
                     apps,
                     failures,
+                    cached_at,
                 } => {
                     let unavailable = if failures.is_empty() {
                         String::new()
                     } else {
                         format!(" · {} source(s) failed", failures.len())
                     };
-                    format!("{} results for \"{query}\"{unavailable}", apps.len())
+                    let cached = cached_at.map_or_else(String::new, |observed| {
+                        format!(" · offline: observed {}", cache_age(now_unix(), observed))
+                    });
+                    format!(
+                        "{} results for \"{query}\"{unavailable}{cached}",
+                        apps.len()
+                    )
                 }
                 Catalog::Failed { query, message } => {
                     format!("Search for \"{query}\" failed: {message}")
@@ -581,8 +714,17 @@ impl Shell {
             },
             Section::Library => match &self.library {
                 Library::Idle | Library::Loading => "Reading installed software…".to_owned(),
-                Library::Ready(instances) => {
-                    format!("{} WinGet-attributed installations", instances.len())
+                Library::Ready {
+                    instances,
+                    cached_at,
+                } => {
+                    let cached = cached_at.map_or_else(String::new, |observed| {
+                        format!(" · offline: observed {}", cache_age(now_unix(), observed))
+                    });
+                    format!(
+                        "{} WinGet-attributed installations{cached}",
+                        instances.len()
+                    )
                 }
                 Library::Failed(message) => format!("Inventory failed: {message}"),
             },
@@ -605,7 +747,10 @@ impl Shell {
                     Err(message) => format!("Operation did not run: {message}"),
                 },
             },
-            Section::Settings => "Settings are not implemented yet.".to_owned(),
+            Section::Settings => match &self.preference_warning {
+                Some(_) => "Preferences could not be loaded; factory priority is shown.".to_owned(),
+                None => "Preferences are read-only in this build.".to_owned(),
+            },
         };
         format!("{source} · {body}")
     }
@@ -742,11 +887,11 @@ impl Shell {
                 theme,
                 format!("Could not read installed software: {message}"),
             ),
-            Library::Ready(instances) if instances.is_empty() => empty_pane(
+            Library::Ready { instances, .. } if instances.is_empty() => empty_pane(
                 theme,
                 "WinGet did not report any installations it attributes to its community source.",
             ),
-            Library::Ready(instances) => v_flex()
+            Library::Ready { instances, .. } => v_flex()
                 .id("library-list")
                 .size_full()
                 .overflow_y_scroll()
@@ -840,6 +985,40 @@ impl Shell {
     fn render_detail(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let body = match &self.detail {
             Detail::Closed => return div().into_any_element(),
+            Detail::ChoiceNeeded { app, reason } => v_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(app.display_name().to_owned()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(match reason {
+                            ChoiceReason::ExplicitUnavailable => {
+                                "The requested source is not offered for this app."
+                            }
+                            ChoiceReason::OverrideUnavailable => {
+                                "This app's preferred source is no longer offered."
+                            }
+                            ChoiceReason::NoEligibleSource => {
+                                "No offering belongs to a source in your priority list."
+                            }
+                        }),
+                )
+                .child(v_flex().gap_1().children(app.refs().iter().map(|package| {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{} · {} · {}",
+                            package.source, package.id, package.provider
+                        ))
+                })))
+                .into_any_element(),
             Detail::Loading { package } => v_flex()
                 .gap_2()
                 .child(
@@ -1140,10 +1319,23 @@ impl Shell {
             }
             Section::Tasks => return self.render_tasks(theme),
             Section::Settings => {
-                return empty_pane(
-                    theme,
-                    "Source priority, trust and automatic-update policy settings arrive with the settings milestone.",
+                let priority = self
+                    .preferences
+                    .source_priority()
+                    .iter()
+                    .map(|source| source.provider().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" > ");
+                let mut message = format!(
+                    "Source priority: {priority}. Editing, trust policy and automatic updates arrive with the settings milestone."
                 );
+                if let Some(warning) = &self.preference_warning {
+                    message.push_str(&format!(" Preferences were not loaded: {warning}"));
+                }
+                if let Some(warning) = &self.cache_warning {
+                    message.push_str(&format!(" Offline results are unavailable: {warning}"));
+                }
+                return empty_pane(theme, message);
             }
             Section::Discover => {}
         }
@@ -1202,6 +1394,23 @@ fn meta_line(theme: &Theme, label: &'static str, value: String) -> AnyElement {
         .into_any_element()
 }
 
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default()
+}
+
+fn cache_age(now: u64, observed: u64) -> String {
+    let seconds = now.saturating_sub(observed);
+    match seconds {
+        0..=59 => "just now".to_owned(),
+        60..=3_599 => format!("{} min ago", seconds / 60),
+        3_600..=86_399 => format!("{} h ago", seconds / 3_600),
+        _ => format!("{} d ago", seconds / 86_400),
+    }
+}
+
 /// A muted, centered message for an empty or pending pane.
 fn empty_pane(theme: &Theme, message: impl Into<gpui_kit::SharedString>) -> AnyElement {
     div()
@@ -1212,7 +1421,9 @@ fn empty_pane(theme: &Theme, message: impl Into<gpui_kit::SharedString>) -> AnyE
         .px(px(24.))
         .child(
             div()
+                .max_w(px(560.))
                 .text_sm()
+                .text_center()
                 .text_color(theme.muted_foreground)
                 .child(message.into()),
         )

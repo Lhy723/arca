@@ -1,0 +1,17 @@
+[package]
+name = "arca-storage"
+description = "Versioned local Arca preferences and bundled identity data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+arca-core = { path = "../arca-core" }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

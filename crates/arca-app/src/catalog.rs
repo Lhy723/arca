@@ -8,8 +8,8 @@
 use std::rc::Rc;
 
 use arca_core::{
-    CatalogApp, CatalogDetails, InstalledInstance, PackageProvider, PackageRef, ProviderError,
-    ProviderHealth, ProviderKind, ProviderResult,
+    CatalogApp, CatalogDetails, IdentityRegistry, InstalledInstance, PackageProvider, PackageRef,
+    ProviderError, ProviderHealth, ProviderKind, ProviderResult,
 };
 use arca_providers::{ScoopInstallation, ScoopProvider, SystemCommandRunner, WingetProvider};
 use gpui_kit::{Pixels, Size, px, size};
@@ -66,7 +66,7 @@ pub(crate) fn item_sizes(count: usize) -> Rc<Vec<Size<Pixels>>> {
 }
 
 /// Searches every configured read-only source concurrently.
-pub(crate) fn search(query: String) -> SearchOutcome {
+pub(crate) fn search(query: String, registry: &IdentityRegistry) -> SearchOutcome {
     let (community, store, scoop) = std::thread::scope(|scope| {
         let community =
             scope.spawn(|| WingetProvider::new(SystemCommandRunner).search(&query, SEARCH_LIMIT));
@@ -106,7 +106,7 @@ pub(crate) fn search(query: String) -> SearchOutcome {
 
     SearchOutcome {
         query,
-        apps,
+        apps: registry.group(apps),
         failures,
     }
 }

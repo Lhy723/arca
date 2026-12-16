@@ -1,0 +1,455 @@
+//! Versioned local preferences: global source ranking and per-app overrides.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use arca_core::{IdentityRegistry, ProviderKind, SourceId, SourceKey};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::atomic::write_atomic;
+
+/// Current on-disk preferences schema version.
+pub const PREFERENCES_VERSION: u32 = 1;
+/// Version of the bundled community mapping registry shipped with this build.
+///
+/// The registry is intentionally empty: no community-maintained mapping data has
+/// been verified and licensed yet, so Arca must not merge identities on guesses.
+pub const BUNDLED_MAPPING_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum PreferenceError {
+    #[error("the source priority must contain at least one source")]
+    EmptyPriority,
+    #[error("a source priority entry is duplicated")]
+    DuplicateSource,
+    #[error("an app override key must not be empty")]
+    EmptyAppKey,
+    #[error("an app override key must not exceed 256 bytes")]
+    AppKeyTooLong,
+    #[error("an app override key must not contain control characters")]
+    AppKeyInvalid,
+}
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("preferences at {path} are corrupt and were left untouched: {reason}")]
+    Corrupt { path: PathBuf, reason: String },
+    #[error(
+        "preferences at {path} use version {found}, but this build supports version {supported}"
+    )]
+    UnsupportedVersion {
+        path: PathBuf,
+        found: u32,
+        supported: u32,
+    },
+}
+
+/// Persisted source policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preferences {
+    source_priority: Vec<SourceKey>,
+    per_app: BTreeMap<String, SourceKey>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            source_priority: vec![
+                SourceKey::new(
+                    ProviderKind::Winget,
+                    SourceId::new("winget").expect("static source id is valid"),
+                ),
+                SourceKey::new(
+                    ProviderKind::MsStore,
+                    SourceId::new("msstore").expect("static source id is valid"),
+                ),
+                SourceKey::new(
+                    ProviderKind::Scoop,
+                    SourceId::new("scoop").expect("static source id is valid"),
+                ),
+            ],
+            per_app: BTreeMap::new(),
+        }
+    }
+}
+
+impl Preferences {
+    /// Factory ranking: WinGet community, then Microsoft Store, then Scoop.
+    pub fn source_priority(&self) -> &[SourceKey] {
+        &self.source_priority
+    }
+
+    pub fn set_source_priority(&mut self, priority: Vec<SourceKey>) -> Result<(), PreferenceError> {
+        if priority.is_empty() {
+            return Err(PreferenceError::EmptyPriority);
+        }
+        let mut seen = HashSet::with_capacity(priority.len());
+        for source in &priority {
+            if !seen.insert(source.clone()) {
+                return Err(PreferenceError::DuplicateSource);
+            }
+        }
+        self.source_priority = priority;
+        Ok(())
+    }
+
+    pub fn per_app_override(&self, key: &str) -> Option<&SourceKey> {
+        self.per_app.get(key)
+    }
+
+    pub fn set_per_app_override(
+        &mut self,
+        key: &str,
+        source: SourceKey,
+    ) -> Result<(), PreferenceError> {
+        validate_app_key(key)?;
+        self.per_app.insert(key.to_owned(), source);
+        Ok(())
+    }
+
+    /// Returns whether an override existed.
+    pub fn clear_per_app_override(&mut self, key: &str) -> bool {
+        self.per_app.remove(key).is_some()
+    }
+}
+
+fn validate_app_key(key: &str) -> Result<(), PreferenceError> {
+    if key.is_empty() {
+        return Err(PreferenceError::EmptyAppKey);
+    }
+    if key.len() > 256 {
+        return Err(PreferenceError::AppKeyTooLong);
+    }
+    if key.chars().any(char::is_control) {
+        return Err(PreferenceError::AppKeyInvalid);
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct PreferencesFile {
+    version: u32,
+    source_priority: Vec<SourceChoice>,
+    #[serde(default)]
+    per_app: BTreeMap<String, SourceChoice>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SourceChoice {
+    provider: String,
+    source: String,
+}
+
+impl SourceChoice {
+    fn from_key(key: &SourceKey) -> Self {
+        Self {
+            provider: key.provider().as_str().to_ascii_lowercase(),
+            source: key.source().as_str().to_owned(),
+        }
+    }
+
+    fn into_key(self) -> Result<SourceKey, String> {
+        let provider = match self.provider.to_ascii_lowercase().as_str() {
+            "winget" => ProviderKind::Winget,
+            "msstore" | "store" => ProviderKind::MsStore,
+            "scoop" => ProviderKind::Scoop,
+            other => return Err(format!("unknown provider {other}")),
+        };
+        let source =
+            SourceId::new(self.source).map_err(|error| format!("invalid source id: {error}"))?;
+        Ok(SourceKey::new(provider, source))
+    }
+}
+
+/// Reads and writes the preferences file at one path.
+#[derive(Clone, Debug)]
+pub struct PreferenceStore {
+    path: PathBuf,
+}
+
+impl PreferenceStore {
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// `%APPDATA%\Arca\preferences.json`, or `None` when no profile directory is known.
+    pub fn default_location() -> Option<Self> {
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
+        Some(Self::at(base.join("Arca").join("preferences.json")))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Loads preferences, returning factory defaults when the file does not exist.
+    ///
+    /// Corrupt or newer files are errors and are never rewritten here.
+    pub fn load(&self) -> Result<Preferences, StorageError> {
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Preferences::default());
+            }
+            Err(source) => {
+                return Err(StorageError::Io {
+                    action: "read",
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        };
+        let file: PreferencesFile =
+            serde_json::from_slice(&bytes).map_err(|error| StorageError::Corrupt {
+                path: self.path.clone(),
+                reason: error.to_string(),
+            })?;
+        if file.version > PREFERENCES_VERSION {
+            return Err(StorageError::UnsupportedVersion {
+                path: self.path.clone(),
+                found: file.version,
+                supported: PREFERENCES_VERSION,
+            });
+        }
+        if file.version == 0 {
+            return Err(StorageError::Corrupt {
+                path: self.path.clone(),
+                reason: "version 0 is not a valid preferences version".to_owned(),
+            });
+        }
+
+        let mut priority = Vec::with_capacity(file.source_priority.len());
+        for choice in file.source_priority {
+            priority.push(choice.into_key().map_err(|reason| StorageError::Corrupt {
+                path: self.path.clone(),
+                reason,
+            })?);
+        }
+        let mut preferences = Preferences::default();
+        preferences
+            .set_source_priority(priority)
+            .map_err(|error| StorageError::Corrupt {
+                path: self.path.clone(),
+                reason: error.to_string(),
+            })?;
+
+        for (key, choice) in file.per_app {
+            let source = choice.into_key().map_err(|reason| StorageError::Corrupt {
+                path: self.path.clone(),
+                reason,
+            })?;
+            preferences
+                .set_per_app_override(&key, source)
+                .map_err(|error| StorageError::Corrupt {
+                    path: self.path.clone(),
+                    reason: error.to_string(),
+                })?;
+        }
+        Ok(preferences)
+    }
+
+    /// Writes the file atomically through a temporary sibling file.
+    pub fn save(&self, preferences: &Preferences) -> Result<(), StorageError> {
+        let file = PreferencesFile {
+            version: PREFERENCES_VERSION,
+            source_priority: preferences
+                .source_priority()
+                .iter()
+                .map(SourceChoice::from_key)
+                .collect(),
+            per_app: preferences
+                .per_app
+                .iter()
+                .map(|(key, source)| (key.clone(), SourceChoice::from_key(source)))
+                .collect(),
+        };
+        let json = serde_json::to_vec_pretty(&file).map_err(|error| StorageError::Corrupt {
+            path: self.path.clone(),
+            reason: error.to_string(),
+        })?;
+        write_atomic(&self.path, &json)
+    }
+}
+
+/// Bundled community mappings plus their version, for provenance display.
+#[derive(Clone, Debug)]
+pub struct BundledMappings {
+    version: u32,
+    registry: IdentityRegistry,
+}
+
+impl BundledMappings {
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn registry(&self) -> &IdentityRegistry {
+        &self.registry
+    }
+}
+
+/// The bundled mapping registry for this build.
+///
+/// No verified community mapping data ships yet; the empty registry is the
+/// honest state until provenance and licensing are confirmed.
+pub fn bundled_mappings() -> BundledMappings {
+    BundledMappings {
+        version: BUNDLED_MAPPING_VERSION,
+        registry: IdentityRegistry::new(BUNDLED_MAPPING_VERSION),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default();
+            let path = std::env::temp_dir().join(format!(
+                "arca-storage-{label}-{}-{unique}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("preferences.json")
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn store(dir: &TempDir) -> PreferenceStore {
+        PreferenceStore::at(dir.file())
+    }
+
+    #[test]
+    fn factory_priority_is_winget_store_scoop() {
+        let preferences = Preferences::default();
+        let labels: Vec<&str> = preferences
+            .source_priority()
+            .iter()
+            .map(|source| source.provider().as_str())
+            .collect();
+        assert_eq!(labels, ["winget", "msstore", "scoop"]);
+    }
+
+    #[test]
+    fn missing_file_loads_factory_defaults() {
+        let dir = TempDir::new("missing");
+        let loaded = store(&dir).load().expect("load defaults");
+        assert_eq!(loaded, Preferences::default());
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let dir = TempDir::new("roundtrip");
+        let mut preferences = Preferences::default();
+        let scoop = SourceKey::new(
+            ProviderKind::Scoop,
+            SourceId::new("scoop").expect("valid source"),
+        );
+        preferences
+            .set_source_priority(vec![scoop.clone()])
+            .expect("valid priority");
+        preferences
+            .set_per_app_override("Git", scoop)
+            .expect("valid key");
+        store(&dir).save(&preferences).expect("save");
+        assert_eq!(store(&dir).load().expect("load"), preferences);
+    }
+
+    #[test]
+    fn newer_version_is_rejected_without_rewriting() {
+        let dir = TempDir::new("version");
+        let path = dir.file();
+        let original = br#"{"version": 99, "source_priority": []}"#;
+        fs::write(&path, original).expect("write");
+        assert!(matches!(
+            store(&dir).load(),
+            Err(StorageError::UnsupportedVersion { found: 99, .. })
+        ));
+        assert_eq!(fs::read(&path).expect("read"), original);
+    }
+
+    #[test]
+    fn corrupt_file_is_reported_and_left_intact() {
+        let dir = TempDir::new("corrupt");
+        let path = dir.file();
+        fs::write(&path, b"{not json").expect("write");
+        assert!(matches!(
+            store(&dir).load(),
+            Err(StorageError::Corrupt { .. })
+        ));
+        assert_eq!(fs::read(&path).expect("read"), b"{not json");
+    }
+
+    #[test]
+    fn empty_priority_is_rejected() {
+        let mut preferences = Preferences::default();
+        assert_eq!(
+            preferences.set_source_priority(Vec::new()),
+            Err(PreferenceError::EmptyPriority)
+        );
+    }
+
+    #[test]
+    fn duplicate_priority_entries_are_rejected() {
+        let mut preferences = Preferences::default();
+        let winget = preferences.source_priority()[0].clone();
+        assert_eq!(
+            preferences.set_source_priority(vec![winget.clone(), winget]),
+            Err(PreferenceError::DuplicateSource)
+        );
+    }
+
+    #[test]
+    fn app_override_keys_are_validated() {
+        let mut preferences = Preferences::default();
+        let source = preferences.source_priority()[0].clone();
+        assert_eq!(
+            preferences.set_per_app_override("", source.clone()),
+            Err(PreferenceError::EmptyAppKey)
+        );
+        assert_eq!(
+            preferences.set_per_app_override(&"x".repeat(257), source.clone()),
+            Err(PreferenceError::AppKeyTooLong)
+        );
+        assert_eq!(
+            preferences.set_per_app_override("bad\nkey", source),
+            Err(PreferenceError::AppKeyInvalid)
+        );
+    }
+
+    #[test]
+    fn bundled_mappings_start_empty_and_versioned() {
+        let bundled = bundled_mappings();
+        assert_eq!(bundled.version(), BUNDLED_MAPPING_VERSION);
+        assert_eq!(bundled.registry().version(), BUNDLED_MAPPING_VERSION);
+    }
+}

@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/arca-app", "crates/arca-core", "crates/arca-providers", "crates/arca-service"]
+members = [
+    "crates/arca-app",
+    "crates/arca-core",
+    "crates/arca-providers",
+    "crates/arca-service",
+    "crates/arca-storage",
+]
 
 [workspace.package]
 version = "0.0.0"
@@ -11,6 +17,8 @@ publish = false
 
 [workspace.dependencies]
 gpui-kit = "1.0.0"
+serde = "1"
+serde_json = "1"
 thiserror = "2"
 unicode-width = "0.2"
 
