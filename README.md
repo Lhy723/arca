@@ -72,7 +72,7 @@ CI (`.github/workflows/ci.yml`) runs the four checks on `windows-latest` with Ru
 
 ## Source capabilities
 
-The per-capability evidence matrix — read-only host probes, captured-output tests, and live consented runs — is in [`docs/SOURCES.md`](docs/SOURCES.md); the cross-cutting safety matrix (argument handling, identity, consent, cancellation/recovery, persistence, diagnostics) and the list of blocked items are in [`docs/verification.md`](docs/verification.md).
+The per-capability evidence matrix — read-only host probes, captured-output tests, and live consented runs — is in [`docs/SOURCES.md`](docs/SOURCES.md); the cross-cutting safety matrix (argument handling, identity, consent, cancellation/recovery, persistence, diagnostics) and the list of blocked items are in [`docs/verification.md`](docs/verification.md). `scripts/verify-readonly.ps1` runs every check that is allowed without authorization; the authorized procedure for machine-changing checks is [`docs/runbooks/mutation-verification.md`](docs/runbooks/mutation-verification.md).
 
 | Source | Available in this build | Mutations |
 |---|---|---|
