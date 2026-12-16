@@ -362,6 +362,24 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Task Scheduler mode is unavailable: the worker path could not be resolved." => {
                 "任务计划程序模式不可用：无法解析工作进程路径。"
             }
+            "WinGet · Store · Scoop" => "WinGet · 应用商店 · Scoop",
+            "Bundled identity mappings were not applied: {error}" => {
+                "内置身份映射未能应用：{error}"
+            }
+            "Local identity mappings were not applied: {error}" => "本地身份映射未能应用：{error}",
+            "{planned} update(s) planned, {executed} executed (dry run)." => {
+                "已计划 {planned} 个更新，已执行 {executed} 个（演练）。"
+            }
+            "Update check incomplete: {message}" => "更新检查不完整：{message}",
+            "The exact winget command could not be built for this request." => {
+                "无法为此请求构建确切的 winget 命令。"
+            }
+            "no user profile (changes last one session)" => "无用户配置（更改仅本次会话有效）",
+            "{minutes} min ago" => "{minutes} 分钟前",
+            "{hours} h ago" => "{hours} 小时前",
+            "{days} d ago" => "{days} 天前",
+            "No packages matched \"{query}\"." => "没有匹配“{query}”的软件包。",
+            "dry run: the provider was not asked to update" => "演练：未要求提供程序执行更新",
             other => other,
         },
     }

@@ -275,14 +275,17 @@ impl Shell {
                     Ok(preferences) => (preferences, Some(store), None),
                     Err(error) => (Preferences::default(), Some(store), Some(error.to_string())),
                 },
-                None => (
-                    Preferences::default(),
-                    None,
-                    Some(
-                        "No user profile directory was found; preferences will not persist.".into(),
-                    ),
-                ),
+                None => {
+                    let preferences = Preferences::default();
+                    let warning = i18n::tr(
+                        preferences.language(),
+                        "No user profile directory was found; preferences will not persist.",
+                    )
+                    .to_owned();
+                    (preferences, None, Some(warning))
+                }
             };
+        let language = preferences.language();
         let cache_store = CatalogStore::default_location();
         let (cache, cache_warning) = match &cache_store {
             Some(store) => match store.load() {
@@ -291,7 +294,13 @@ impl Shell {
             },
             None => (
                 CatalogCache::default(),
-                Some("No local app data directory was found; offline results are disabled.".into()),
+                Some(
+                    i18n::tr(
+                        language,
+                        "No local app data directory was found; offline results are disabled.",
+                    )
+                    .to_owned(),
+                ),
             ),
         };
 
@@ -299,10 +308,12 @@ impl Shell {
             Ok(collections) => (collections, None),
             Err(error) => (
                 Vec::new(),
-                Some(format!("Curated collections could not be loaded: {error}")),
+                Some(i18n::fill(
+                    i18n::tr(language, "Curated collections could not be loaded: {error}"),
+                    &[("error", &error.to_string())],
+                )),
             ),
         };
-        let language = preferences.language();
         let appearance = preferences.appearance();
         let dark = match appearance {
             Appearance::Dark => true,
@@ -312,7 +323,9 @@ impl Shell {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
         };
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("WinGet · Store · Scoop"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(language, "WinGet · Store · Scoop"))
+        });
         let subscription = cx.subscribe(
             &search,
             |this: &mut Shell,
@@ -735,6 +748,50 @@ impl Shell {
         i18n::tr(self.language, english)
     }
 
+    /// Translates one audit record's state, falling back to unknown values.
+    fn task_state<'a>(&'a self, state: &'a str) -> &'a str {
+        match state {
+            "queued" => self.t("queued"),
+            "waiting" => self.t("waiting"),
+            "running" => self.t("running"),
+            "succeeded" => self.t("succeeded"),
+            "failed" => self.t("failed"),
+            "canceled" => self.t("canceled"),
+            other => other,
+        }
+    }
+
+    /// Translates one audit record's message when it is a known skip reason;
+    /// provider diagnostics pass through unchanged.
+    fn task_message(&self, message: &str) -> String {
+        match message {
+            "Automatic installation is off." => self.t("Automatic installation is off."),
+            "This app is excluded from automatic updates." => {
+                self.t("This app is excluded from automatic updates.")
+            }
+            "Outside the maintenance window." => self.t("Outside the maintenance window."),
+            "The source reports no update." => self.t("The source reports no update."),
+            "The installer needs an interactive answer." => {
+                self.t("The installer needs an interactive answer.")
+            }
+            "The update needs an elevation prompt." => {
+                self.t("The update needs an elevation prompt.")
+            }
+            "New source terms need the user's consent." => {
+                self.t("New source terms need the user's consent.")
+            }
+            "The app must be closed first." => self.t("The app must be closed first."),
+            "Arca cannot verify which manager owns this installation." => {
+                self.t("Arca cannot verify which manager owns this installation.")
+            }
+            "dry run: the provider was not asked to update" => {
+                self.t("dry run: the provider was not asked to update")
+            }
+            _ => return message.to_owned(),
+        }
+        .to_owned()
+    }
+
     /// Switches the interface language and persists the choice.
     fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
         self.language = language;
@@ -847,6 +904,9 @@ impl Shell {
         cx.notify();
         let already_running = self.t("Another Arca process is already running a pass.");
         let disabled = self.t("Automatic installation is off, so the pass recorded nothing.");
+        let ran_template = self.t("{planned} update(s) planned, {executed} executed (dry run).");
+        let failed_template = self.t("Pass failed: {error}");
+        let could_not_run_template = self.t("Pass could not run: {error}");
         let task = cx.background_executor().spawn(async move {
             let paths = PassPaths::discover().map_err(|error| error.to_string())?;
             let report =
@@ -854,12 +914,16 @@ impl Shell {
             Ok::<_, String>(match report.outcome {
                 arca_runtime::PassOutcome::AlreadyRunning => already_running.to_owned(),
                 arca_runtime::PassOutcome::Disabled => disabled.to_owned(),
-                arca_runtime::PassOutcome::Ran(rows) => format!(
-                    "{} update(s) planned, {} executed (dry run).",
-                    rows.len(),
-                    report.executed.len()
+                arca_runtime::PassOutcome::Ran(rows) => i18n::fill(
+                    ran_template,
+                    &[
+                        ("planned", &rows.len().to_string()),
+                        ("executed", &report.executed.len().to_string()),
+                    ],
                 ),
-                arca_runtime::PassOutcome::Failed(error) => format!("Pass failed: {error}"),
+                arca_runtime::PassOutcome::Failed(error) => {
+                    i18n::fill(failed_template, &[("error", &error)])
+                }
             })
         });
         cx.spawn(async move |this, cx| {
@@ -867,7 +931,7 @@ impl Shell {
             let _ = this.update(cx, |shell: &mut Shell, cx| {
                 shell.pass_note = Some(match result {
                     Ok(note) => note,
-                    Err(error) => format!("Pass could not run: {error}"),
+                    Err(error) => i18n::fill(could_not_run_template, &[("error", &error)]),
                 });
                 shell.load_tasks(cx);
                 cx.notify();
@@ -993,8 +1057,10 @@ impl Shell {
             Ok(tray) => {
                 eprintln!("tray: started");
                 self.tray = Some(tray);
-                self.settings_note =
-                    Some("Closing the window keeps Arca in the notification area.".to_owned());
+                self.settings_note = Some(
+                    self.t("Closing the window keeps Arca in the notification area.")
+                        .to_owned(),
+                );
                 if let Some(receiver) = receiver {
                     cx.spawn(async move |_this, cx| {
                         loop {
@@ -1016,8 +1082,9 @@ impl Shell {
                 }
             }
             Err(error) => {
-                self.settings_note = Some(format!(
-                    "The notification-area icon could not start: {error}"
+                self.settings_note = Some(i18n::fill(
+                    self.t("The notification-area icon could not start: {message}"),
+                    &[("message", &error.to_string())],
                 ));
             }
         }
@@ -1172,7 +1239,7 @@ impl Shell {
                         )
                         .child(h_flex().gap_1().children(Material::ALL.map(|material| {
                             Button::new(format!("material-{}", material.key()))
-                                    .label(material.label())
+                                    .label(self.t(material.label()))
                                     .small()
                                     .when(material == self.material, |button| button.primary())
                                     .when(material != self.material, |button| button.ghost())
@@ -1211,15 +1278,19 @@ impl Shell {
         let mut registry = IdentityRegistry::new(arca_core::COMMUNITY_MAPPINGS_VERSION);
         let mut warning = None;
         if let Err(error) = registry.apply_groups(&self.bundled_mappings, false) {
-            warning = Some(format!(
-                "Bundled identity mappings were not applied: {error}"
+            warning = Some(i18n::fill(
+                self.t("Bundled identity mappings were not applied: {error}"),
+                &[("error", &error.to_string())],
             ));
             registry = IdentityRegistry::new(arca_core::COMMUNITY_MAPPINGS_VERSION);
         }
         if !self.local_mappings.is_empty()
             && let Err(error) = registry.apply_groups(&self.local_mappings, true)
         {
-            warning = Some(format!("Local identity mappings were not applied: {error}"));
+            warning = Some(i18n::fill(
+                self.t("Local identity mappings were not applied: {error}"),
+                &[("error", &error.to_string())],
+            ));
             self.local_mappings.clear();
             registry = IdentityRegistry::new(arca_core::COMMUNITY_MAPPINGS_VERSION);
             let _ = registry.apply_groups(&self.bundled_mappings, false);
@@ -1313,8 +1384,11 @@ impl Shell {
                     Updates::Failed(failures.join("; "))
                 } else {
                     if !failures.is_empty() {
-                        shell.cache_warning =
-                            Some(format!("Update check incomplete: {}", failures.join("; ")));
+                        let detail = failures.join("; ");
+                        shell.cache_warning = Some(i18n::fill(
+                            shell.t("Update check incomplete: {message}"),
+                            &[("message", &detail)],
+                        ));
                     }
                     Updates::Ready(rows)
                 };
@@ -1483,7 +1557,7 @@ impl Shell {
                     let cached = cached_at.map_or_else(String::new, |observed| {
                         i18n::fill(
                             t(" · offline: observed {age}"),
-                            &[("age", &cache_age(now_unix(), observed))],
+                            &[("age", &cache_age(self.language, now_unix(), observed))],
                         )
                     });
                     i18n::fill(
@@ -1510,7 +1584,7 @@ impl Shell {
                     let cached = cached_at.map_or_else(String::new, |observed| {
                         i18n::fill(
                             t(" · offline: observed {age}"),
-                            &[("age", &cache_age(now_unix(), observed))],
+                            &[("age", &cache_age(self.language, now_unix(), observed))],
                         )
                     });
                     let visible = instances
@@ -1680,9 +1754,9 @@ impl Shell {
                                         IconName::Moon
                                     }))
                                     .tooltip(if self.dark {
-                                        "Switch to light theme"
+                                        self.t("Switch to light theme")
                                     } else {
-                                        "Switch to dark theme"
+                                        self.t("Switch to dark theme")
                                     })
                                     .on_click(cx.listener(
                                         |this: &mut Shell,
@@ -2271,7 +2345,8 @@ impl Shell {
                 let mut list = v_flex().id("tasks-list").gap_2().overflow_y_scroll();
                 for record in records {
                     let version = record.version.clone().unwrap_or_else(|| "—".to_owned());
-                    let message = record.message.clone().unwrap_or_default();
+                    let message = self.task_message(record.message.as_deref().unwrap_or_default());
+                    let state = self.task_state(&record.state).to_owned();
                     list = list.child(
                         v_flex()
                             .gap_1()
@@ -2304,9 +2379,9 @@ impl Shell {
                                         theme.muted_foreground
                                     })
                                     .child(if message.is_empty() {
-                                        record.state.clone()
+                                        state
                                     } else {
-                                        format!("{} · {message}", record.state)
+                                        format!("{state} · {message}")
                                     }),
                             ),
                     );
@@ -2376,13 +2451,13 @@ impl Shell {
                         .text_color(theme.muted_foreground)
                         .child(match reason {
                             ChoiceReason::ExplicitUnavailable => {
-                                "The requested source is not offered for this app."
+                                self.t("The requested source is not offered for this app.")
                             }
                             ChoiceReason::OverrideUnavailable => {
-                                "This app's preferred source is no longer offered."
+                                self.t("This app's preferred source is no longer offered.")
                             }
                             ChoiceReason::NoEligibleSource => {
-                                "No offering belongs to a source in your priority list."
+                                self.t("No offering belongs to a source in your priority list.")
                             }
                         }),
                 )
@@ -2740,9 +2815,9 @@ impl Shell {
                             request.version.as_deref(),
                         ) {
                             Ok(args) => format!("$ winget {}", args.join(" ")),
-                            Err(_) => String::from(
-                                "The exact winget command could not be built for this request.",
-                            ),
+                            Err(_) => self
+                                .t("The exact winget command could not be built for this request.")
+                                .to_owned(),
                         }),
                 )
                 .child(
@@ -2817,15 +2892,16 @@ impl Shell {
             Action::Finished { outcome } => {
                 let (title, message) = match outcome {
                     Ok(job) => (
-                        match job.state {
+                        self.t(match job.state {
                             arca_core::JobState::Succeeded => "Operation succeeded",
                             arca_core::JobState::Failed => "Operation failed",
                             arca_core::JobState::Canceled => "Operation canceled",
                             _ => "Operation finished",
-                        },
+                        })
+                        .to_owned(),
                         job.message.clone().unwrap_or_default(),
                     ),
-                    Err(error) => ("Operation did not run", error.clone()),
+                    Err(error) => (self.t("Operation did not run").to_owned(), error.clone()),
                 };
                 v_flex()
                     .gap_2()
@@ -3434,14 +3510,19 @@ impl Shell {
                         .max_w(px(640.))
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "Saved to {}. Source priority and the automatic-update policy save immediately.",
-                            self.preference_store
-                                .as_ref()
-                                .map(|store| store.path().display().to_string())
-                                .unwrap_or_else(
-                                    || "no user profile (changes last one session)".into()
-                                )
+                        .child(i18n::fill(
+                            self.t("Saved to {}. Source priority and the automatic-update policy save immediately."),
+                            &[(
+                                "path",
+                                &self
+                                    .preference_store
+                                    .as_ref()
+                                    .map(|store| store.path().display().to_string())
+                                    .unwrap_or_else(|| {
+                                        self.t("no user profile (changes last one session)")
+                                            .to_owned()
+                                    }),
+                            )],
                         )),
                 );
                 if let Some(warning) = &self.preference_warning {
@@ -3565,10 +3646,17 @@ impl Shell {
                     )
                     .into_any_element()
             }
-            Catalog::Ready { query, .. } => {
-                empty_pane(theme, format!("No packages matched \"{query}\"."))
-            }
-            Catalog::Loading { query } => empty_pane(theme, format!("Searching \"{query}\"…")),
+            Catalog::Ready { query, .. } => empty_pane(
+                theme,
+                i18n::fill(
+                    self.t("No packages matched \"{query}\"."),
+                    &[("query", query)],
+                ),
+            ),
+            Catalog::Loading { query } => empty_pane(
+                theme,
+                i18n::fill(self.t("Searching \"{query}\"…"), &[("query", query)]),
+            ),
             Catalog::Failed { message, .. } => empty_pane(theme, message.clone()),
             Catalog::Idle => self.render_collections(theme, cx),
         }
@@ -3712,13 +3800,22 @@ fn now_unix() -> u64 {
         .unwrap_or_default()
 }
 
-fn cache_age(now: u64, observed: u64) -> String {
+fn cache_age(language: Language, now: u64, observed: u64) -> String {
     let seconds = now.saturating_sub(observed);
     match seconds {
-        0..=59 => "just now".to_owned(),
-        60..=3_599 => format!("{} min ago", seconds / 60),
-        3_600..=86_399 => format!("{} h ago", seconds / 3_600),
-        _ => format!("{} d ago", seconds / 86_400),
+        0..=59 => i18n::tr(language, "just now").to_owned(),
+        60..=3_599 => i18n::fill(
+            i18n::tr(language, "{minutes} min ago"),
+            &[("minutes", &(seconds / 60).to_string())],
+        ),
+        3_600..=86_399 => i18n::fill(
+            i18n::tr(language, "{hours} h ago"),
+            &[("hours", &(seconds / 3_600).to_string())],
+        ),
+        _ => i18n::fill(
+            i18n::tr(language, "{days} d ago"),
+            &[("days", &(seconds / 86_400).to_string())],
+        ),
     }
 }
 
