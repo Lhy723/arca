@@ -10,6 +10,7 @@ mod language;
 pub mod mappings;
 mod package;
 mod provider;
+pub mod report;
 mod source_policy;
 mod update_policy;
 mod window_mode;
@@ -29,6 +30,7 @@ pub use package::{
 pub use provider::{
     PackageProvider, ProviderCapabilities, ProviderError, ProviderHealth, ProviderResult,
 };
+pub use report::{DiagnosticsReport, JobReport, SourceReport};
 pub use source_policy::{ChoiceReason, Selection, SourceKey, select};
 pub use update_policy::{
     Decision, MaintenanceWindow, SkipReason, UpdateInteractions, UpdatePolicy, UpdateTarget,
