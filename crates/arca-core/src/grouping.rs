@@ -7,9 +7,12 @@
 
 use std::collections::HashMap;
 
-use crate::package::{CatalogApp, PackageRef, ProviderKind};
+use crate::{
+    mappings::MappingGroup,
+    package::{CatalogApp, PackageRef, ProviderKind},
+};
 
-const MAX_KEY_LEN: usize = 128;
+const MAX_KEY_LEN: usize = 600;
 
 /// Stable canonical identity chosen by the mapping registry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

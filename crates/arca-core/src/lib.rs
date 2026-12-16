@@ -7,6 +7,7 @@ mod appearance;
 mod grouping;
 mod job;
 mod language;
+pub mod mappings;
 mod package;
 mod provider;
 mod source_policy;

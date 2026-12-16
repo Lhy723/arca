@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "note": "Maintainer-curated cross-source identity mappings. Every member names an exact source-qualified package id verified against the upstream source; display names never group packages. User-defined local mappings take precedence over these bundled entries.",
+  "mappings": [
+    {
+      "label": "Git",
+      "provenance": "maintainer-curated",
+      "members": [
+        { "provider": "winget", "source": "winget", "id": "Git.Git" },
+        { "provider": "scoop", "source": "main", "id": "git" }
+      ]
+    },
+    {
+      "label": "7-Zip",
+      "provenance": "maintainer-curated",
+      "members": [
+        { "provider": "winget", "source": "winget", "id": "7zip.7zip" },
+        { "provider": "scoop", "source": "main", "id": "7zip" }
+      ]
+    }
+  ]
+}
