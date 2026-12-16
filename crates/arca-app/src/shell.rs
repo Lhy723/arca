@@ -213,6 +213,8 @@ pub(crate) struct Shell {
     curated: Option<String>,
     /// Outcome of the last dry maintenance pass started from this window.
     pass_note: Option<String>,
+    /// Confirmation shown in Settings after a local maintenance action.
+    settings_note: Option<String>,
 }
 
 impl Shell {
@@ -294,6 +296,7 @@ impl Shell {
             collections,
             curated: None,
             pass_note: None,
+            settings_note: None,
         };
         shell.search.update(cx, |state, cx| state.focus(window, cx));
         if let Some(warning) = collections_warning {
@@ -950,6 +953,21 @@ impl Shell {
     fn set_advanced_mode(&mut self, advanced: bool, cx: &mut Context<Self>) {
         self.preferences.set_advanced(advanced);
         self.persist_preferences(cx);
+        cx.notify();
+    }
+
+    /// Drops every cached search and inventory snapshot from memory and disk.
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        self.cache = CatalogCache::default();
+        if let Some(store) = self.cache_store.clone() {
+            let cache = self.cache.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = store.save(&cache);
+                })
+                .detach();
+        }
+        self.settings_note = Some("Offline cache cleared.".to_owned());
         cx.notify();
     }
 
@@ -2261,6 +2279,51 @@ impl Shell {
                                 )),
                         ),
                 );
+                panel = panel.child(
+                    div()
+                        .pt_4()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Offline data"),
+                );
+                panel = panel.child(
+                    h_flex()
+                        .max_w(px(640.))
+                        .gap_3()
+                        .items_center()
+                        .child(div().text_sm().child(format!(
+                            "{} cached search(es) · inventory {}",
+                            self.cache.search_count(),
+                            if self.cache.cached_inventory().is_some() {
+                                "cached"
+                            } else {
+                                "not cached"
+                            }
+                        )))
+                        .child(
+                            Button::new("clear-cache")
+                                .ghost()
+                                .small()
+                                .label("Clear cache")
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.clear_cache(cx);
+                                    },
+                                )),
+                        ),
+                );
+                if let Some(note) = &self.settings_note {
+                    panel = panel.child(
+                        div()
+                            .max_w(px(640.))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(note.clone()),
+                    );
+                }
                 panel = panel.child(
                     div()
                         .max_w(px(640.))
