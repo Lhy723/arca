@@ -2043,25 +2043,49 @@ impl Shell {
                         let package = update.instance.package.clone();
                         let scope = update.instance.scope;
                         let available = update.available_version.clone();
-                        Button::new(format!("update-{}", package.id.as_str()))
-                            .ghost()
-                            .small()
-                            .label(self.t("Update now"))
-                            .on_click(cx.listener(
-                                move |this: &mut Shell,
-                                      _: &ClickEvent,
-                                      _: &mut Window,
-                                      cx: &mut Context<Shell>| {
-                                    this.start_operation(
-                                        OperationKind::Update,
-                                        &package,
-                                        Some(available.clone()),
-                                        scope,
-                                        Some(available.clone()),
-                                        cx,
-                                    );
-                                },
-                            ))
+                        let target = UpdateTarget::of(&update.instance);
+                        let excluded = self.preferences.update_policy().is_excluded(&target);
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new(format!("update-{}", package.id.as_str()))
+                                    .ghost()
+                                    .small()
+                                    .label(self.t("Update now"))
+                                    .on_click(cx.listener(
+                                        move |this: &mut Shell,
+                                              _: &ClickEvent,
+                                              _: &mut Window,
+                                              cx: &mut Context<Shell>| {
+                                            this.start_operation(
+                                                OperationKind::Update,
+                                                &package,
+                                                Some(available.clone()),
+                                                scope,
+                                                Some(available.clone()),
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Button::new(format!("exclude-update-{}", target.id.as_str()))
+                                    .ghost()
+                                    .small()
+                                    .label(if excluded {
+                                        self.t("Include")
+                                    } else {
+                                        self.t("Exclude")
+                                    })
+                                    .on_click(cx.listener(
+                                        move |this: &mut Shell,
+                                              _: &ClickEvent,
+                                              _: &mut Window,
+                                              cx: &mut Context<Shell>| {
+                                            this.toggle_exclusion(target.clone(), cx);
+                                        },
+                                    )),
+                            )
                     }),
             );
         }
