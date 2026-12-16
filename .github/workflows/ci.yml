@@ -11,34 +11,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.100.1"
 
 jobs:
-  windows-gates:
-    name: Windows gates
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Check workspace
-        run: cargo check --workspace --all-targets --locked
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Test
-        run: cargo test --workspace --locked
-
   windows:
     name: Windows x64 MSVC
     runs-on: windows-latest
@@ -46,8 +21,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-pc-windows-msvc
           components: rustfmt, clippy
 
@@ -68,6 +44,12 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      - name: Check dependency inventory
+        run: cargo run -p xtask --locked -- notices --check
+
+      - name: Search benchmark
+        run: cargo run -p xtask --locked -- bench-search
+
       - name: Build release app
         run: cargo build --release -p arca-app --locked
 
@@ -81,6 +63,3 @@ jobs:
           name: arca-msix-unsigned
           path: target/msix/Arca.msix
           if-no-files-found: error
-
-      - name: Check dependency inventory
-        run: cargo run -p xtask --locked -- notices --check
