@@ -3,6 +3,7 @@
 mod assets;
 mod catalog;
 mod clock;
+mod i18n;
 mod material;
 mod shell;
 mod sources;

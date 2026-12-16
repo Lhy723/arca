@@ -5,7 +5,9 @@
     {
       "id": "everyday",
       "title": "Everyday essentials",
+      "title_zh": "日常必备",
       "description": "Archive tool, media player, browser and a text editor.",
+      "description_zh": "压缩工具、媒体播放器、浏览器与文本编辑器。",
       "packages": [
         { "provider": "winget", "source": "winget", "id": "7zip.7zip", "name": "7-Zip" },
         { "provider": "winget", "source": "winget", "id": "VideoLAN.VLC", "name": "VLC media player" },
@@ -16,7 +18,9 @@
     {
       "id": "developer",
       "title": "Developer toolkit",
+      "title_zh": "开发者工具",
       "description": "Version control, editors, terminal, shell and containers.",
+      "description_zh": "版本控制、编辑器、终端、Shell 与容器。",
       "packages": [
         { "provider": "winget", "source": "winget", "id": "Git.Git", "name": "Git" },
         { "provider": "winget", "source": "winget", "id": "Microsoft.VisualStudioCode", "name": "Visual Studio Code" },
@@ -28,7 +32,9 @@
     {
       "id": "writing",
       "title": "Writing and notes",
+      "title_zh": "写作与笔记",
       "description": "Local-first note taking.",
+      "description_zh": "本地优先的笔记工具。",
       "packages": [
         { "provider": "winget", "source": "winget", "id": "Obsidian.Obsidian", "name": "Obsidian" }
       ]

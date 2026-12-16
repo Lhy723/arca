@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use arca_core::{
-    IdentityRegistry, MaintenanceWindow, PackageId, ProviderKind, SourceId, SourceKey,
+    IdentityRegistry, Language, MaintenanceWindow, PackageId, ProviderKind, SourceId, SourceKey,
     UpdatePolicy, UpdateTarget,
 };
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::atomic::write_atomic;
 
 /// Current on-disk preferences schema version.
-pub const PREFERENCES_VERSION: u32 = 3;
+pub const PREFERENCES_VERSION: u32 = 4;
 /// Version of the bundled community mapping registry shipped with this build.
 ///
 /// The registry is intentionally empty: no community-maintained mapping data has
@@ -64,6 +64,7 @@ pub struct Preferences {
     per_app: BTreeMap<String, SourceKey>,
     update_policy: UpdatePolicy,
     advanced: bool,
+    language: Language,
 }
 
 impl Default for Preferences {
@@ -86,6 +87,7 @@ impl Default for Preferences {
             per_app: BTreeMap::new(),
             update_policy: UpdatePolicy::default(),
             advanced: false,
+            language: Language::default(),
         }
     }
 }
@@ -117,6 +119,15 @@ impl Preferences {
 
     pub fn set_advanced(&mut self, advanced: bool) {
         self.advanced = advanced;
+    }
+
+    /// The preferred interface language.
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    pub fn set_language(&mut self, language: Language) {
+        self.language = language;
     }
 
     pub fn per_app_override(&self, key: &str) -> Option<&SourceKey> {
@@ -170,6 +181,8 @@ struct PreferencesFile {
     update_policy: Option<PolicyFile>,
     #[serde(default)]
     advanced: bool,
+    #[serde(default)]
+    language: Option<String>,
 }
 
 /// Automatic-update policy as stored on disk.
@@ -342,6 +355,13 @@ impl PreferenceStore {
             }
         }
         preferences.set_advanced(advanced);
+        if let Some(code) = file.language {
+            let language = Language::from_code(&code).ok_or_else(|| StorageError::Corrupt {
+                path: self.path.clone(),
+                reason: format!("unknown language {code}"),
+            })?;
+            preferences.set_language(language);
+        }
         Ok(preferences)
     }
 
@@ -360,6 +380,7 @@ impl PreferenceStore {
                 .map(|(key, source)| (key.clone(), SourceChoice::from_key(source)))
                 .collect(),
             advanced: preferences.advanced(),
+            language: Some(preferences.language().code().to_owned()),
             update_policy: Some(PolicyFile {
                 automatic_install: preferences.update_policy().automatic_install(),
                 window_start_minute: preferences.update_policy().window().start_minute(),

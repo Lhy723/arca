@@ -5,6 +5,7 @@
 
 mod grouping;
 mod job;
+mod language;
 mod package;
 mod provider;
 mod source_policy;
@@ -14,6 +15,7 @@ pub mod fake;
 
 pub use grouping::{CanonicalKey, IdentityRegistry, MappingError};
 pub use job::{Consent, JobState, OperationKind, OperationRequest};
+pub use language::{Language, RELEASE_LANGUAGES};
 pub use package::{
     Architecture, AvailableUpdate, CatalogApp, CatalogDetails, IdentityError, InstallScope,
     InstalledInstance, Ownership, PackageId, PackageRef, ProviderKind, SourceId,

@@ -1,0 +1,331 @@
+//! Interface strings for the first-release languages.
+//!
+//! Every user-visible literal goes through here. English is the source
+//! string: an unknown key falls back to it, so a missing translation can
+//! never blank the interface.
+
+use arca_core::Language;
+
+/// Translates one static interface string.
+pub fn tr(language: Language, english: &'static str) -> &'static str {
+    match language {
+        Language::En => english,
+        Language::ZhCn => match english {
+            "Discover" => "发现",
+            "Library" => "软件库",
+            "Updates" => "更新",
+            "Tasks" => "任务",
+            "Settings" => "设置",
+            "Browse" => "浏览",
+            "Manage" => "管理",
+            "Early preview" => "早期预览",
+            "Close" => "关闭",
+            "Cancel" => "取消",
+            "Done" => "完成",
+            "Clear" => "清除",
+            "Choose" => "选择",
+            "Install…" => "安装…",
+            "Confirm install" => "确认安装",
+            "Check again" => "重新检查",
+            "Dry maintenance pass" => "维护演练",
+            "Clear cache" => "清除缓存",
+            "Up" => "上移",
+            "Down" => "下移",
+            "Exclude" => "排除",
+            "Include" => "包含",
+            "Show" => "显示",
+            "Hide" => "隐藏",
+            "Advanced mode — show package ids, providers and exact identity" => {
+                "高级模式 — 显示包 ID、提供程序与精确身份"
+            }
+            "Automatic installation: Off" => "自动安装：关闭",
+            "Automatic installation: On" => "自动安装：开启",
+            "Always use this source" => "始终使用此来源",
+            "Curated collections" => "精选合集",
+            "Editorial selections that reference exact, verified package ids. They are not popularity rankings." => {
+                "由编辑挑选并引用经过验证的精确包 ID，并非热度排名。"
+            }
+            "Install source priority" => "安装来源优先级",
+            "Automatic updates" => "自动更新",
+            "Package managers" => "包管理器",
+            "Interface" => "界面",
+            "Language" => "语言",
+            "Offline data" => "离线数据",
+            "Preferences" => "偏好设置",
+            "Window material" => "窗口材质",
+            "Dark theme" => "深色主题",
+            "Switch to dark theme" => "切换到深色主题",
+            "Switch to light theme" => "切换到浅色主题",
+            "Toggle sidebar" => "切换侧边栏",
+            "Solid" => "纯色",
+            "Acrylic" => "亚克力",
+            "Mica" => "云母",
+            "Source" => "来源",
+            "Preferred source" => "首选来源",
+            "Package id" => "包 ID",
+            "Version" => "版本",
+            "Publisher" => "发布者",
+            "License" => "许可证",
+            "Homepage" => "主页",
+            "Description" => "描述",
+            "Provider" => "提供程序",
+            "WinGet" => "WinGet",
+            "Store" => "应用商店",
+            "Scoop" => "Scoop",
+            "WinGet community" => "WinGet 社区",
+            "Microsoft Store" => "Microsoft Store",
+            "Ready · version not reported" => "就绪 · 未报告版本",
+            "Missing" => "缺失",
+            "Broken" => "异常",
+            "Details are unavailable." => "详情不可用。",
+            "Loading source details…" => "正在加载来源详情…",
+            "Reading installed software…" => "正在读取已安装软件…",
+            "Reading installed software from WinGet…" => "正在从 WinGet 读取已安装软件…",
+            "Reading maintenance records…" => "正在读取维护记录…",
+            "Checking installed software for updates…" => "正在检查已安装软件的更新…",
+            "Checking…" => "检查中…",
+            "The requested source is not offered for this app." => "该应用不提供所选来源。",
+            "This app's preferred source is no longer offered." => "该应用的首选来源已不再提供。",
+            "No offering belongs to a source in your priority list." => {
+                "当前优先级列表中没有可用于该应用的来源。"
+            }
+            "This source is read-only in this build; no install action is offered." => {
+                "此版本中该来源为只读，不提供安装操作。"
+            }
+            "No maintenance decision has been recorded yet. The updater writes one record per evaluated update." => {
+                "尚未记录维护决策。更新程序会为每个评估过的更新写入一条记录。"
+            }
+            "No source reported an update. Automatic installation stays off until you turn it on." => {
+                "没有来源报告更新。在你开启之前，自动安装保持关闭。"
+            }
+            "No operation has run in this session." => "本次会话尚未执行操作。",
+            "Operation succeeded" => "操作成功",
+            "Operation failed" => "操作失败",
+            "Operation canceled" => "操作已取消",
+            "Operation finished" => "操作已完成",
+            "Operation did not run" => "操作未运行",
+            "WinGet did not report any installations it attributes to its community source." => {
+                "WinGet 未报告归属于其社区来源的安装。"
+            }
+            "Editorial" => "编辑精选",
+            "Runs winget install for {} in {}. You will see the exact command and agreements first." => {
+                "将在此来源中运行 winget install {}。你会先看到确切命令与协议。"
+            }
+            "Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply." => {
+                "Arca 将运行 winget，并附加 --accept-package-agreements --accept-source-agreements。这会在本设备上更改软件；来源自身的校验仍然有效。"
+            }
+            "WinGet does not report reliable progress here; the result is reconciled against installed state when it finishes." => {
+                "WinGet 在此无法报告可靠进度；完成后会依据已安装状态进行核对。"
+            }
+            "WinGet installs · others read-only" => "WinGet 可安装 · 其他来源只读",
+            "Search WinGet, Store and Scoop…" => "搜索 WinGet、应用商店与 Scoop…",
+            "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed." => {
+                "搜索 WinGet 社区、Microsoft Store 与 Scoop。结果仅为只读观察，不会安装任何内容。"
+            }
+            "Type a package name and press Enter." => "输入包名后按回车。",
+            "Source priority applies to new installs and saves automatically." => {
+                "来源优先级用于新安装，并会自动保存。"
+            }
+            "Preferences could not be loaded; factory priority is shown." => {
+                "偏好设置未能加载；当前显示出厂优先级。"
+            }
+            "Preferences are read-only in this build." => "此版本中偏好设置只读。",
+            "Install App Installer from Microsoft Store (product 9NBLGGH4NNS1)." => {
+                "请从 Microsoft Store 安装应用安装程序（产品 ID 9NBLGGH4NNS1）。"
+            }
+            "Official per-user setup: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; irm get.scoop.sh | iex" => {
+                "官方按用户安装：Set-ExecutionPolicy RemoteSigned -Scope CurrentUser；irm get.scoop.sh | iex"
+            }
+            "Another Arca process is already running a pass." => "另一个 Arca 进程正在执行维护。",
+            "Automatic installation is off, so the pass recorded nothing." => {
+                "自动安装已关闭，因此本次维护未记录任何内容。"
+            }
+            "Offline cache cleared." => "离线缓存已清除。",
+            "Running a dry maintenance pass…" => "正在执行维护演练…",
+            "Running {} on {}" => "正在对 {} 执行 {}",
+            "Running {} on {}. WinGet cannot report reliable progress." => {
+                "正在对 {} 执行 {}。WinGet 无法报告可靠进度。"
+            }
+            "Waiting for confirmation: {} {}." => "等待确认：{} {}。",
+            "Waiting for confirmation: {}" => "等待确认：{}",
+            "Install {}?" => "安装 {}？",
+            "Installing {}…" => "正在安装 {}…",
+            "Update check failed: {message}" => "更新检查失败：{message}",
+            "Update check incomplete: {}" => "更新检查不完整：{}",
+            "Updates are unavailable: {message}" => "更新不可用：{message}",
+            "Inventory failed: {message}" => "库存读取失败：{message}",
+            "Could not read installed software: {message}" => "无法读取已安装软件：{message}",
+            "Task records are unavailable: {message}" => "任务记录不可用：{message}",
+            "Task records unavailable: {message}" => "任务记录不可用：{message}",
+            "Pass could not run: {error}" => "维护无法运行：{error}",
+            "Pass failed: {error}" => "维护失败：{error}",
+            "Operation did not run: {message}" => "操作未运行：{message}",
+            "The operation did not run: {error}" => "操作未运行：{error}",
+            "Preferences were not loaded: {warning}" => "偏好设置未加载：{warning}",
+            "Offline results are unavailable: {warning}" => "离线结果不可用：{warning}",
+            "Curated collections could not be loaded: {error}" => "精选合集加载失败：{error}",
+            "No user profile directory was found; preferences will not persist." => {
+                "未找到用户配置文件目录；偏好设置将不会保存。"
+            }
+            "No local app data directory was found; offline results are disabled." => {
+                "未找到本地应用数据目录；离线结果已禁用。"
+            }
+            "Saved to {}. Source priority and the automatic-update policy save immediately." => {
+                "已保存到 {}。来源优先级与自动更新策略会立即保存。"
+            }
+            "Window {:02}:{:02}–{:02}:{:02} · {} exact exclusions" => {
+                "时间窗 {:02}:{:02}–{:02}:{:02} · {} 个精确排除项"
+            }
+            "Source {} · {}" => "来源 {} · {}",
+            " · offline: observed {}" => " · 离线：观测于 {}",
+            "just now" => "刚刚",
+            "{} min ago" => "{} 分钟前",
+            "{} h ago" => "{} 小时前",
+            "{} d ago" => "{} 天前",
+            "{} cached search(es) · inventory {}" => "{} 条缓存搜索 · 库存{}",
+            "cached" => "已缓存",
+            "not cached" => "未缓存",
+            "inventory cached" => "库存已缓存",
+            "inventory not cached" => "库存未缓存",
+            "results for" => "结果",
+            "result for" => "结果",
+            "updates reported" => "个更新",
+            "source(s) failed" => "个来源失败",
+            "recorded decisions" => "条已记录决策",
+            "packages" => "个包",
+            "package(s)" => "个包",
+            "curated:" => "精选：",
+            "automatic installation off" => "自动安装关闭",
+            "automatic installation on" => "自动安装开启",
+            "Automatic installation is off." => "自动安装已关闭。",
+            "This app is excluded from automatic updates." => "该应用已被排除在自动更新之外。",
+            "Outside the maintenance window." => "不在维护时间窗内。",
+            "The source reports no update." => "来源未报告更新。",
+            "The installer needs an interactive answer." => "安装程序需要交互式响应。",
+            "The update needs an elevation prompt." => "该更新需要提权确认。",
+            "New source terms need the user's consent." => "新的来源条款需要用户同意。",
+            "The app must be closed first." => "必须先关闭该应用。",
+            "Arca cannot verify which manager owns this installation." => {
+                "Arca 无法确认哪个管理器拥有该安装。"
+            }
+            "queued" => "排队中",
+            "waiting" => "等待中",
+            "running" => "运行中",
+            "succeeded" => "已成功",
+            "failed" => "已失败",
+            "canceled" => "已取消",
+            "Ready · {}" => "就绪 · {}",
+            "WinGet is not installed for this user." => "此用户未安装 WinGet。",
+            "Scoop is not installed for this user." => "此用户未安装 Scoop。",
+            "checking sources…" => "正在检查来源…",
+            "source health failed" => "来源健康检查失败",
+            "unavailable" => "不可用",
+            "broken" => "异常",
+            "Searching \"{query}\"…" => "正在搜索“{query}”…",
+            "Search for \"{query}\" failed: {message}" => "搜索“{query}”失败：{message}",
+            "{source} · curated: {title} · {count} packages · editorial selection, not a popularity ranking" => {
+                "{source} · 精选：{title} · {count} 个包 · 编辑精选，并非热度排名"
+            }
+            " · {count} source(s) failed" => " · {count} 个来源失败",
+            "{count} results for \"{query}\"{unavailable}{cached}" => {
+                "{count} 条结果：\"{query}\"{unavailable}{cached}"
+            }
+            "{count} WinGet-attributed installations{cached}" => {
+                "{count} 个归属于 WinGet 的安装{cached}"
+            }
+            "automatic installation on · {window}" => "自动安装已开启 · {window}",
+            "{count} updates reported · {automatic}" => "{count} 个更新 · {automatic}",
+            "{count} recorded decision(s)" => "{count} 条已记录决策",
+            "Running {kind} on {id}" => "正在对 {id} 执行 {kind}",
+            "{kind} {id}: {state}" => "{kind} {id}：{state}",
+            "{records} · {action}" => "{records} · {action}",
+            "{source} · {body}" => "{source} · {body}",
+            "version unknown" => "版本未知",
+            "{source} via {provider}" => "{source}（经 {provider}）",
+            "observed by {provider}" => "由 {provider} 观测",
+            "ownership unknown" => "归属未知",
+            "user scope" => "用户范围",
+            "machine scope" => "计算机范围",
+            "scope unknown" => "范围未知",
+            "{count} package(s)" => "{count} 个包",
+            "not reported by the source" => "来源未报告",
+            "follows the global priority" => "遵循全局优先级",
+            "Install {id}?" => "安装 {id}？",
+            "Source {source} · {offer}" => "来源 {source} · {offer}",
+            "offers {version}" => "提供 {version}",
+            "version not reported" => "版本未报告",
+            "Runs winget install for {id} in {source}. You will see the exact command and agreements first." => {
+                "将在 {source} 中运行 winget install {id}。你会先看到确切命令与协议。"
+            }
+            "Arca installs from the first eligible source below. Updates and uninstalls always use the source that owns the installation." => {
+                "Arca 从下方第一个可用来源安装。更新与卸载始终使用拥有该安装的来源。"
+            }
+            "Automatic installation is off until you turn it on. Arca only updates software it observed a manager owning, inside the maintenance window, and skips anything needing a prompt, new terms or a running app." => {
+                "自动安装默认关闭。Arca 只在维护时间窗内更新它观测到由某个管理器拥有的软件，并跳过需要交互、新条款或需先关闭应用的项。"
+            }
+            "Tray and Task Scheduler modes arrive with the updater milestone; nothing runs while Arca is closed in this build." => {
+                "托盘与任务计划程序模式将在更新程序里程碑提供；此版本在 Arca 关闭时不会运行任何任务。"
+            }
+            "Arca uses the managers already installed on this device. It never installs or repairs one silently: the official steps below are yours to run." => {
+                "Arca 使用本机已安装的包管理器，绝不静默安装或修复：下方为官方步骤，由你自行执行。"
+            }
+            "Window {start}–{end} · {count} exact exclusions" => {
+                "时间窗 {start}–{end} · {count} 个精确排除项"
+            }
+            "Ready · {version}" => "就绪 · {version}",
+            "{count} cached search(es) · inventory {state}" => "{count} 条缓存搜索 · 库存{state}",
+            "install" => "安装",
+            "update" => "更新",
+            "uninstall" => "卸载",
+            "Waiting for confirmation: {kind} {id}." => "等待确认：{kind} {id}。",
+            "Running {kind} on {id}. WinGet cannot report reliable progress." => {
+                "正在对 {id} 执行 {kind}。WinGet 无法报告可靠进度。"
+            }
+            "{kind} {id}: {state}{message}" => "{kind} {id}：{state}{message}",
+            other => other,
+        },
+    }
+}
+
+/// Renders `{name}` placeholders in an already translated template.
+pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut text = template.to_owned();
+    for (key, value) in values {
+        text = text.replace(&format!("{{{key}}}"), value);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_release_language_translates_and_falls_back() {
+        for language in arca_core::RELEASE_LANGUAGES {
+            assert_eq!(
+                tr(language, "Close"),
+                if language == Language::ZhCn {
+                    "关闭"
+                } else {
+                    "Close"
+                }
+            );
+        }
+        assert_eq!(
+            tr(Language::ZhCn, "Not a known string"),
+            "Not a known string"
+        );
+    }
+
+    #[test]
+    fn fill_replaces_named_placeholders() {
+        assert_eq!(
+            fill(
+                "Update check failed: {message}",
+                &[("message", "no network")]
+            ),
+            "Update check failed: no network"
+        );
+    }
+}

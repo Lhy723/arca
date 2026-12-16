@@ -6,7 +6,7 @@
 
 use serde::Deserialize;
 
-use arca_core::{PackageId, PackageRef, ProviderKind, SourceId};
+use arca_core::{Language, PackageId, PackageRef, ProviderKind, SourceId};
 
 /// The bundled data format version.
 pub const COLLECTIONS_VERSION: u32 = 1;
@@ -46,7 +46,9 @@ impl CollectionPackage {
 pub struct Collection {
     id: String,
     title: String,
+    title_zh: Option<String>,
     description: String,
+    description_zh: Option<String>,
     packages: Vec<CollectionPackage>,
 }
 
@@ -61,6 +63,22 @@ impl Collection {
 
     pub fn description(&self) -> &str {
         &self.description
+    }
+
+    /// The editorial title in the requested release language.
+    pub fn localized_title(&self, language: Language) -> &str {
+        match (language, &self.title_zh) {
+            (Language::ZhCn, Some(title)) => title,
+            _ => &self.title,
+        }
+    }
+
+    /// The editorial description in the requested release language.
+    pub fn localized_description(&self, language: Language) -> &str {
+        match (language, &self.description_zh) {
+            (Language::ZhCn, Some(description)) => description,
+            _ => &self.description,
+        }
     }
 
     pub fn packages(&self) -> &[CollectionPackage] {
@@ -78,7 +96,11 @@ struct CollectionsFile {
 struct CollectionFile {
     id: String,
     title: String,
+    #[serde(default)]
+    title_zh: Option<String>,
     description: String,
+    #[serde(default)]
+    description_zh: Option<String>,
     packages: Vec<PackageFile>,
 }
 
@@ -141,10 +163,18 @@ pub fn bundled_collections() -> Result<Vec<Collection>, CollectionError> {
                 reason: "a collection must reference at least one package".to_owned(),
             });
         }
+        if entry.title.trim().is_empty() || entry.description.trim().is_empty() {
+            return Err(CollectionError::Entry {
+                collection: entry.id,
+                reason: "title and description must not be empty".to_owned(),
+            });
+        }
         collections.push(Collection {
             id: entry.id,
             title: entry.title,
+            title_zh: entry.title_zh,
             description: entry.description,
+            description_zh: entry.description_zh,
             packages,
         });
     }
@@ -177,5 +207,24 @@ mod tests {
                 assert!(!package.name().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn bundled_collections_carry_chinese_copy() {
+        let collections = bundled_collections().expect("bundled data parses");
+        let developer = collections
+            .iter()
+            .find(|collection| collection.id() == "developer")
+            .expect("developer collection");
+        assert_eq!(developer.localized_title(Language::En), "Developer toolkit");
+        assert_eq!(developer.localized_title(Language::ZhCn), "开发者工具");
+        assert_eq!(
+            developer.localized_description(Language::En),
+            "Version control, editors, terminal, shell and containers."
+        );
+        assert_eq!(
+            developer.localized_description(Language::ZhCn),
+            "版本控制、编辑器、终端、Shell 与容器。"
+        );
     }
 }

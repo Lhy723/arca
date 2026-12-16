@@ -8,11 +8,12 @@
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::i18n;
 use arca_core::{
     AvailableUpdate, CatalogApp, CatalogDetails, ChoiceReason, Consent, Decision, IdentityRegistry,
-    InstallScope, InstalledInstance, OperationKind, OperationRequest, Ownership, PackageRef,
-    ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey, UpdateInteractions,
-    UpdateTarget, select,
+    InstallScope, InstalledInstance, Language, OperationKind, OperationRequest, Ownership,
+    PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind, Selection, SourceKey,
+    UpdateInteractions, UpdateTarget, select,
 };
 use arca_runtime::{AuditRecord, PassPaths};
 use arca_service::{JobOutcome, OperationService};
@@ -69,8 +70,13 @@ impl Section {
     }
 }
 
-fn nav_item(section: Section, active: bool, cx: &mut Context<Shell>) -> SidebarMenuItem {
-    SidebarMenuItem::new(section.label())
+fn nav_item(
+    section: Section,
+    active: bool,
+    language: Language,
+    cx: &mut Context<Shell>,
+) -> SidebarMenuItem {
+    SidebarMenuItem::new(i18n::tr(language, section.label()))
         .icon(section.icon())
         .active(active)
         .on_click(cx.listener(
@@ -215,24 +221,12 @@ pub(crate) struct Shell {
     pass_note: Option<String>,
     /// Confirmation shown in Settings after a local maintenance action.
     settings_note: Option<String>,
+    /// Preferred interface language, loaded from preferences.
+    language: Language,
 }
 
 impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search WinGet, Store and Scoop…"));
-        let subscription = cx.subscribe(
-            &search,
-            |this: &mut Shell,
-             _: Entity<InputState>,
-             event: &InputEvent,
-             cx: &mut Context<Shell>| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.search_now(cx);
-                }
-            },
-        );
-
         let bundled = arca_storage::bundled_mappings();
         let registry = bundled.registry().clone();
         let (preferences, preference_store, preference_warning) =
@@ -268,6 +262,20 @@ impl Shell {
                 Some(format!("Curated collections could not be loaded: {error}")),
             ),
         };
+        let language = preferences.language();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("WinGet · Store · Scoop"));
+        let subscription = cx.subscribe(
+            &search,
+            |this: &mut Shell,
+             _: Entity<InputState>,
+             event: &InputEvent,
+             cx: &mut Context<Shell>| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.search_now(cx);
+                }
+            },
+        );
+
         let mut shell = Self {
             section: Section::Discover,
             collapsed: false,
@@ -297,6 +305,7 @@ impl Shell {
             curated: None,
             pass_note: None,
             settings_note: None,
+            language,
         };
         shell.search.update(cx, |state, cx| state.focus(window, cx));
         if let Some(warning) = collections_warning {
@@ -530,6 +539,19 @@ impl Shell {
         .detach();
     }
 
+    /// Translates one static interface string into the selected language.
+    fn t(&self, english: &'static str) -> &'static str {
+        i18n::tr(self.language, english)
+    }
+
+    /// Switches the interface language and persists the choice.
+    fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        self.preferences.set_language(language);
+        self.persist_preferences(cx);
+        cx.notify();
+    }
+
     fn close_details(&mut self, cx: &mut Context<Self>) {
         self.detail_generation += 1;
         self.detail = Detail::Closed;
@@ -747,27 +769,27 @@ impl Shell {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Arca"),
+                                .child(self.t("Arca")),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("Early preview"),
+                                .child(self.t("Early preview")),
                         ),
                 )
             });
 
-        let browse = SidebarGroup::new("Browse").child(
+        let browse = SidebarGroup::new(self.t("Browse")).child(
             SidebarMenu::new().children(
                 [Section::Discover, Section::Library, Section::Updates]
-                    .map(|section| nav_item(section, self.section == section, cx)),
+                    .map(|section| nav_item(section, self.section == section, self.language, cx)),
             ),
         );
-        let manage = SidebarGroup::new("Manage").child(
+        let manage = SidebarGroup::new(self.t("Manage")).child(
             SidebarMenu::new().children(
                 [Section::Tasks, Section::Settings]
-                    .map(|section| nav_item(section, self.section == section, cx)),
+                    .map(|section| nav_item(section, self.section == section, self.language, cx)),
             ),
         );
 
@@ -781,7 +803,7 @@ impl Shell {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("Dark theme"),
+                                .child(self.t("Dark theme")),
                         )
                         .child(Switch::new("dark-theme").checked(self.dark).on_change(
                             cx.listener(
@@ -801,7 +823,7 @@ impl Shell {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("Window material"),
+                                .child(self.t("Window material")),
                         )
                         .child(h_flex().gap_1().children(Material::ALL.map(|material| {
                             Button::new(format!("material-{}", material.key()))
@@ -823,7 +845,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("WinGet installs · others read-only"),
+                        .child(self.t("WinGet installs · others read-only")),
                 )
         });
 
@@ -984,25 +1006,32 @@ impl Shell {
     }
 
     fn status_line(&self) -> String {
+        let t = |english| self.t(english);
         let source = match &self.health {
-            Health::Probing => "checking sources…".to_owned(),
+            Health::Probing => t("checking sources…").to_owned(),
             Health::Known(statuses) => statuses
                 .iter()
                 .map(|status| match &status.health {
                     ProviderHealth::Ready {
                         version: Some(version),
-                    } => format!("{} {version}", status.label),
+                    } => {
+                        format!("{} {version}", status.label)
+                    }
                     ProviderHealth::Ready { version: None } => status.label.to_owned(),
-                    ProviderHealth::Missing { .. } => format!("{} unavailable", status.label),
-                    ProviderHealth::Broken { .. } => format!("{} broken", status.label),
+                    ProviderHealth::Missing { .. } => {
+                        format!("{} {}", status.label, t("unavailable"))
+                    }
+                    ProviderHealth::Broken { .. } => format!("{} {}", status.label, t("broken")),
                 })
                 .collect::<Vec<_>>()
                 .join(" · "),
         };
         let body = match self.section {
             Section::Discover => match &self.catalog {
-                Catalog::Idle => "Type a package name and press Enter.".to_owned(),
-                Catalog::Loading { query } => format!("Searching \"{query}\"…"),
+                Catalog::Idle => t("Type a package name and press Enter.").to_owned(),
+                Catalog::Loading { query } => {
+                    i18n::fill(t("Searching \"{query}\"…"), &[("query", query)])
+                }
                 Catalog::Ready {
                     query,
                     apps,
@@ -1010,100 +1039,161 @@ impl Shell {
                     cached_at,
                 } => {
                     if let Some(title) = &self.curated {
-                        return format!(
-                            "{source} · curated: {title} · {} packages · editorial selection, not a popularity ranking",
-                            apps.len()
+                        return i18n::fill(
+                            t(
+                                "{source} · curated: {title} · {count} packages · editorial selection, not a popularity ranking",
+                            ),
+                            &[
+                                ("source", &source),
+                                ("title", title),
+                                ("count", &apps.len().to_string()),
+                            ],
                         );
                     }
                     let unavailable = if failures.is_empty() {
                         String::new()
                     } else {
-                        format!(" · {} source(s) failed", failures.len())
+                        i18n::fill(
+                            t(" · {count} source(s) failed"),
+                            &[("count", &failures.len().to_string())],
+                        )
                     };
                     let cached = cached_at.map_or_else(String::new, |observed| {
-                        format!(" · offline: observed {}", cache_age(now_unix(), observed))
+                        i18n::fill(
+                            t(" · offline: observed {age}"),
+                            &[("age", &cache_age(now_unix(), observed))],
+                        )
                     });
-                    format!(
-                        "{} results for \"{query}\"{unavailable}{cached}",
-                        apps.len()
+                    i18n::fill(
+                        t("{count} results for \"{query}\"{unavailable}{cached}"),
+                        &[
+                            ("count", &apps.len().to_string()),
+                            ("query", query),
+                            ("unavailable", &unavailable),
+                            ("cached", &cached),
+                        ],
                     )
                 }
-                Catalog::Failed { query, message } => {
-                    format!("Search for \"{query}\" failed: {message}")
-                }
+                Catalog::Failed { query, message } => i18n::fill(
+                    t("Search for \"{query}\" failed: {message}"),
+                    &[("query", query), ("message", message)],
+                ),
             },
             Section::Library => match &self.library {
-                Library::Idle | Library::Loading => "Reading installed software…".to_owned(),
+                Library::Idle | Library::Loading => t("Reading installed software…").to_owned(),
                 Library::Ready {
                     instances,
                     cached_at,
                 } => {
                     let cached = cached_at.map_or_else(String::new, |observed| {
-                        format!(" · offline: observed {}", cache_age(now_unix(), observed))
+                        i18n::fill(
+                            t(" · offline: observed {age}"),
+                            &[("age", &cache_age(now_unix(), observed))],
+                        )
                     });
-                    format!(
-                        "{} WinGet-attributed installations{cached}",
-                        instances.len()
+                    i18n::fill(
+                        t("{count} WinGet-attributed installations{cached}"),
+                        &[("count", &instances.len().to_string()), ("cached", &cached)],
                     )
                 }
-                Library::Failed(message) => format!("Inventory failed: {message}"),
+                Library::Failed(message) => {
+                    i18n::fill(t("Inventory failed: {message}"), &[("message", message)])
+                }
             },
             Section::Updates => match &self.updates {
                 Updates::Idle | Updates::Loading => {
-                    "Checking installed software for updates…".to_owned()
+                    t("Checking installed software for updates…").to_owned()
                 }
                 Updates::Ready(rows) => {
                     let policy = self.preferences.update_policy();
                     let automatic = if policy.automatic_install() {
                         let window = policy.window();
-                        format!(
-                            "automatic installation on · {:02}:{:02}–{:02}:{:02}",
-                            window.start_minute() / 60,
-                            window.start_minute() % 60,
-                            window.end_minute() / 60,
-                            window.end_minute() % 60
+                        i18n::fill(
+                            t("automatic installation on · {window}"),
+                            &[(
+                                "window",
+                                &format!(
+                                    "{:02}:{:02}–{:02}:{:02}",
+                                    window.start_minute() / 60,
+                                    window.start_minute() % 60,
+                                    window.end_minute() / 60,
+                                    window.end_minute() % 60
+                                ),
+                            )],
                         )
                     } else {
-                        "automatic installation off".to_owned()
+                        t("automatic installation off").to_owned()
                     };
-                    format!("{} updates reported · {automatic}", rows.len())
+                    i18n::fill(
+                        t("{count} updates reported · {automatic}"),
+                        &[
+                            ("count", &rows.len().to_string()),
+                            ("automatic", &automatic),
+                        ],
+                    )
                 }
-                Updates::Failed(message) => format!("Update check failed: {message}"),
+                Updates::Failed(message) => {
+                    i18n::fill(t("Update check failed: {message}"), &[("message", message)])
+                }
             },
             Section::Tasks => {
                 let records = match &self.tasks {
-                    Tasks::Idle | Tasks::Loading => "Reading maintenance records…".to_owned(),
-                    Tasks::Ready(records) => format!("{} recorded decision(s)", records.len()),
-                    Tasks::Failed(message) => format!("Task records unavailable: {message}"),
+                    Tasks::Idle | Tasks::Loading => t("Reading maintenance records…").to_owned(),
+                    Tasks::Ready(records) => i18n::fill(
+                        t("{count} recorded decision(s)"),
+                        &[("count", &records.len().to_string())],
+                    ),
+                    Tasks::Failed(message) => i18n::fill(
+                        t("Task records unavailable: {message}"),
+                        &[("message", message)],
+                    ),
                 };
                 let action = match &self.action {
-                    Action::None => "No operation has run in this session.".to_owned(),
-                    Action::Confirming { request, .. } => {
-                        format!("Waiting for confirmation: {}", request.target.id)
-                    }
-                    Action::Running { request } => {
-                        format!("Running {} on {}", request.kind.as_str(), request.target.id)
-                    }
+                    Action::None => t("No operation has run in this session.").to_owned(),
+                    Action::Confirming { request, .. } => i18n::fill(
+                        t("Waiting for confirmation: {id}"),
+                        &[("id", request.target.id.as_str())],
+                    ),
+                    Action::Running { request } => i18n::fill(
+                        t("Running {kind} on {id}"),
+                        &[
+                            ("kind", self.t(request.kind.as_str())),
+                            ("id", request.target.id.as_str()),
+                        ],
+                    ),
                     Action::Finished { outcome } => match outcome {
-                        Ok(job) => format!(
-                            "{} {}: {}",
-                            job.request.kind.as_str(),
-                            job.request.target.id,
-                            job.state.as_str()
+                        Ok(job) => i18n::fill(
+                            t("{kind} {id}: {state}"),
+                            &[
+                                ("kind", self.t(job.request.kind.as_str())),
+                                ("id", job.request.target.id.as_str()),
+                                ("state", self.t(job.state.as_str())),
+                            ],
                         ),
-                        Err(message) => format!("Operation did not run: {message}"),
+                        Err(message) => i18n::fill(
+                            t("Operation did not run: {message}"),
+                            &[("message", message)],
+                        ),
                     },
                 };
-                format!("{records} · {action}")
+                i18n::fill(
+                    t("{records} · {action}"),
+                    &[("records", &records), ("action", &action)],
+                )
             }
             Section::Settings => match &self.preference_warning {
-                Some(_) => "Preferences could not be loaded; factory priority is shown.".to_owned(),
+                Some(_) => {
+                    t("Preferences could not be loaded; factory priority is shown.").to_owned()
+                }
                 None => {
-                    "Source priority applies to new installs and saves automatically.".to_owned()
+                    t("Source priority applies to new installs and saves automatically.").to_owned()
                 }
             },
         };
-        format!("{source} · {body}")
+        i18n::fill(
+            t("{source} · {body}"),
+            &[("source", &source), ("body", &body)],
+        )
     }
 
     fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1126,7 +1216,7 @@ impl Shell {
                             .child(
                                 SidebarToggleButton::new()
                                     .collapsed(self.collapsed)
-                                    .accessibility_label("Toggle sidebar")
+                                    .accessibility_label(self.t("Toggle sidebar"))
                                     .on_click(cx.listener(
                                         |this: &mut Shell,
                                          _: &ClickEvent,
@@ -1141,7 +1231,7 @@ impl Shell {
                                 div()
                                     .text_xl()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(section.label()),
+                                    .child(self.t(section.label())),
                             ),
                     )
                     .child(
@@ -1186,19 +1276,24 @@ impl Shell {
         app: &CatalogApp,
         index: usize,
         advanced: bool,
+        language: Language,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let package = &app.refs()[0];
-        let version = app.version().unwrap_or("version unknown");
+        let version = app
+            .version()
+            .unwrap_or_else(|| i18n::tr(language, "version unknown"));
         let detail = if advanced {
             let origin = if package.provider.as_str() == package.source.as_str() {
                 package.source.as_str().to_owned()
             } else {
-                format!(
-                    "{} via {}",
-                    package.source,
-                    provider_label(package.provider)
+                i18n::fill(
+                    i18n::tr(language, "{source} via {provider}"),
+                    &[
+                        ("source", package.source.as_str()),
+                        ("provider", provider_label(language, package.provider)),
+                    ],
                 )
             };
             format!("{} · {version} · {origin}", package.id)
@@ -1258,14 +1353,14 @@ impl Shell {
         if apps.is_empty() {
             return;
         }
-        self.curated = Some(collection.title().to_owned());
+        self.curated = Some(collection.localized_title(self.language).to_owned());
         self.generation += 1;
         self.detail = Detail::Closed;
         self.detail_generation += 1;
         self.item_sizes = catalog::item_sizes(apps.len());
         self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.catalog = Catalog::Ready {
-            query: collection.title().to_owned(),
+            query: collection.localized_title(self.language).to_owned(),
             apps,
             failures: Vec::new(),
             cached_at: None,
@@ -1277,7 +1372,7 @@ impl Shell {
         if self.collections.is_empty() {
             return empty_pane(
                 theme,
-                "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed.",
+                self.t("Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed."),
             );
         }
         let mut content = v_flex()
@@ -1287,7 +1382,7 @@ impl Shell {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Curated collections"),
+                    .child(self.t("Curated collections")),
             )
             .child(
                 div()
@@ -1295,7 +1390,7 @@ impl Shell {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(
-                        "Editorial selections that reference exact, verified package ids. They are not popularity rankings.",
+                        self.t("Editorial selections that reference exact, verified package ids. They are not popularity rankings."),
                     ),
             );
         for (index, collection) in self.collections.iter().enumerate() {
@@ -1324,20 +1419,20 @@ impl Shell {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(collection.title().to_owned()),
+                                    .child(collection.localized_title(self.language).to_owned()),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{} package(s)", collection.packages().len())),
-                            ),
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                i18n::fill(
+                                    self.t("{count} package(s)"),
+                                    &[("count", &collection.packages().len().to_string())],
+                                ),
+                            )),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(collection.description().to_owned()),
+                            .child(collection.localized_description(self.language).to_owned()),
                     ),
             );
         }
@@ -1347,15 +1442,15 @@ impl Shell {
     fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         match &self.library {
             Library::Idle | Library::Loading => {
-                empty_pane(theme, "Reading installed software from WinGet…")
+                empty_pane(theme, self.t("Reading installed software from WinGet…"))
             }
             Library::Failed(message) => empty_pane(
                 theme,
-                format!("Could not read installed software: {message}"),
+                i18n::fill(self.t("Could not read installed software: {message}"), &[("message", message)]),
             ),
             Library::Ready { instances, .. } if instances.is_empty() => empty_pane(
                 theme,
-                "WinGet did not report any installations it attributes to its community source.",
+                self.t("WinGet did not report any installations it attributes to its community source."),
             ),
             Library::Ready { instances, .. } => v_flex()
                 .id("library-list")
@@ -1363,15 +1458,16 @@ impl Shell {
                 .overflow_y_scroll()
                 .children(instances.iter().enumerate().map(|(index, instance)| {
                     let ownership = match instance.ownership {
-                        Ownership::Observed { provider } => {
-                            format!("observed by {provider}")
-                        }
-                        Ownership::Unknown => "ownership unknown".to_owned(),
+                        Ownership::Observed { provider } => i18n::fill(
+                            self.t("observed by {provider}"),
+                            &[("provider", provider.as_str())],
+                        ),
+                        Ownership::Unknown => self.t("ownership unknown").to_owned(),
                     };
                     let scope = match instance.scope {
-                        InstallScope::User => "user scope",
-                        InstallScope::Machine => "machine scope",
-                        InstallScope::Unknown => "scope unknown",
+                        InstallScope::User => self.t("user scope"),
+                        InstallScope::Machine => self.t("machine scope"),
+                        InstallScope::Unknown => self.t("scope unknown"),
                     };
                     h_flex()
                         .w_full()
@@ -1427,7 +1523,7 @@ impl Shell {
     fn render_updates(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let rows = match &self.updates {
             Updates::Idle | Updates::Loading => {
-                return empty_pane(theme, "Checking installed software for updates…");
+                return empty_pane(theme, self.t("Checking installed software for updates…"));
             }
             Updates::Failed(message) => {
                 return empty_pane(theme, format!("Updates are unavailable: {message}"));
@@ -1437,7 +1533,7 @@ impl Shell {
         if rows.is_empty() {
             return empty_pane(
                 theme,
-                "No source reported an update. Automatic installation stays off until you turn it on.",
+                self.t("No source reported an update. Automatic installation stays off until you turn it on."),
             );
         }
         let mut list = v_flex().size_full().gap_2().p(px(24.));
@@ -1448,7 +1544,7 @@ impl Shell {
                 Button::new("recheck-updates")
                     .ghost()
                     .small()
-                    .label("Check again")
+                    .label(self.t("Check again"))
                     .on_click(cx.listener(
                         |this: &mut Shell,
                          _: &ClickEvent,
@@ -1462,7 +1558,7 @@ impl Shell {
                 Button::new("dry-pass")
                     .ghost()
                     .small()
-                    .label("Dry maintenance pass")
+                    .label(self.t("Dry maintenance pass"))
                     .on_click(cx.listener(
                         |this: &mut Shell,
                          _: &ClickEvent,
@@ -1487,7 +1583,7 @@ impl Shell {
                 Decision::Allowed { from, to, .. } => {
                     format!("ready to update automatically from {from} to {to}")
                 }
-                Decision::Skipped { reason, .. } => reason.message().to_owned(),
+                Decision::Skipped { reason, .. } => self.t(reason.message()).to_owned(),
             };
             list = list.child(
                 v_flex()
@@ -1524,18 +1620,21 @@ impl Shell {
         let mut content = v_flex().gap_3();
         match &self.tasks {
             Tasks::Idle | Tasks::Loading => {
-                content = content.child(empty_pane(theme, "Reading maintenance records…"));
+                content = content.child(empty_pane(theme, self.t("Reading maintenance records…")));
             }
             Tasks::Failed(message) => {
                 content = content.child(empty_pane(
                     theme,
-                    format!("Task records are unavailable: {message}"),
+                    i18n::fill(
+                        self.t("Task records are unavailable: {message}"),
+                        &[("message", message)],
+                    ),
                 ));
             }
             Tasks::Ready(records) if records.is_empty() => {
                 content = content.child(empty_pane(
                     theme,
-                    "No maintenance decision has been recorded yet. The updater writes one record per evaluated update.",
+                    self.t("No maintenance decision has been recorded yet. The updater writes one record per evaluated update."),
                 ));
             }
             Tasks::Ready(records) => {
@@ -1588,29 +1687,41 @@ impl Shell {
 
         let session = match &self.action {
             Action::None => None,
-            Action::Confirming { request, .. } => Some(format!(
-                "Waiting for confirmation: {} {}.",
-                request.kind.as_str(),
-                request.target.id
+            Action::Confirming { request, .. } => Some(i18n::fill(
+                self.t("Waiting for confirmation: {kind} {id}."),
+                &[
+                    ("kind", self.t(request.kind.as_str())),
+                    ("id", request.target.id.as_str()),
+                ],
             )),
-            Action::Running { request } => Some(format!(
-                "Running {} on {}. WinGet cannot report reliable progress.",
-                request.kind.as_str(),
-                request.target.id
+            Action::Running { request } => Some(i18n::fill(
+                self.t("Running {kind} on {id}. WinGet cannot report reliable progress."),
+                &[
+                    ("kind", self.t(request.kind.as_str())),
+                    ("id", request.target.id.as_str()),
+                ],
             )),
-            Action::Finished { outcome: Ok(job) } => Some(format!(
-                "{} {}: {}{}",
-                job.request.kind.as_str(),
-                job.request.target.id,
-                job.state.as_str(),
-                job.message
-                    .as_ref()
-                    .map(|message| format!(" · {message}"))
-                    .unwrap_or_default()
+            Action::Finished { outcome: Ok(job) } => Some(i18n::fill(
+                self.t("{kind} {id}: {state}{message}"),
+                &[
+                    ("kind", self.t(job.request.kind.as_str())),
+                    ("id", job.request.target.id.as_str()),
+                    ("state", self.t(job.state.as_str())),
+                    (
+                        "message",
+                        &job.message
+                            .as_ref()
+                            .map(|message| format!(" · {message}"))
+                            .unwrap_or_default(),
+                    ),
+                ],
             )),
             Action::Finished {
                 outcome: Err(error),
-            } => Some(format!("The operation did not run: {error}")),
+            } => Some(i18n::fill(
+                self.t("The operation did not run: {error}"),
+                &[("error", error)],
+            )),
         };
         if let Some(session) = session {
             content = content.child(empty_pane(theme, session));
@@ -1657,7 +1768,7 @@ impl Shell {
                                     .child(
                                         div()
                                             .text_sm()
-                                            .child(provider_label(package.provider)),
+                                            .child(provider_label(self.language, package.provider)),
                                     )
                                     .child(
                                         div()
@@ -1670,7 +1781,7 @@ impl Shell {
                                 Button::new(format!("choose-offering-{index}"))
                                     .ghost()
                                     .small()
-                                    .label("Choose")
+                                    .label(self.t("Choose"))
                                     .on_click(cx.listener(
                                         move |this: &mut Shell,
                                               _: &ClickEvent,
@@ -1695,7 +1806,7 @@ impl Shell {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Loading source details…"),
+                        .child(self.t("Loading source details…")),
                 )
                 .into_any_element(),
             Detail::Failed { message } => v_flex()
@@ -1704,7 +1815,7 @@ impl Shell {
                     div()
                         .text_sm()
                         .text_color(theme.danger)
-                        .child("Details are unavailable."),
+                        .child(self.t("Details are unavailable.")),
                 )
                 .child(
                     div()
@@ -1727,41 +1838,43 @@ impl Shell {
                     )
                     .child(meta_line(
                         theme,
-                        "Source",
+                        self.t("Source"),
                         details.package.source.to_string(),
                     ))
                     .child(meta_line(
                         theme,
-                        "Package id",
+                        self.t("Package id"),
                         details.package.id.as_str().to_owned(),
                     ))
                     .child(meta_line(
                         theme,
-                        "Version",
+                        self.t("Version"),
                         details
                             .version
                             .clone()
-                            .unwrap_or_else(|| "not reported by the source".to_owned()),
+                            .unwrap_or_else(|| self.t("not reported by the source").to_owned()),
                     ));
 
                 if self.preferences.advanced() {
                     content = content.child(meta_line(
                         theme,
-                        "Provider",
-                        provider_label(details.package.provider).to_owned(),
+                        self.t("Provider"),
+                        provider_label(self.language, details.package.provider).to_owned(),
                     ));
                 }
                 if let Some(publisher) = &details.publisher {
-                    content = content.child(meta_line(theme, "Publisher", publisher.clone()));
+                    content =
+                        content.child(meta_line(theme, self.t("Publisher"), publisher.clone()));
                 }
                 if let Some(license) = &details.license {
-                    content = content.child(meta_line(theme, "License", license.clone()));
+                    content = content.child(meta_line(theme, self.t("License"), license.clone()));
                 }
                 if let Some(homepage) = &details.homepage {
-                    content = content.child(meta_line(theme, "Homepage", homepage.clone()));
+                    content = content.child(meta_line(theme, self.t("Homepage"), homepage.clone()));
                 }
                 if let Some(description) = &details.description {
-                    content = content.child(meta_line(theme, "Description", description.clone()));
+                    content =
+                        content.child(meta_line(theme, self.t("Description"), description.clone()));
                 }
 
                 let key = self.override_key(&details.package);
@@ -1770,17 +1883,17 @@ impl Shell {
                 let prefer_package = package.clone();
                 content = content.child(meta_line(
                     theme,
-                    "Preferred source",
+                    self.t("Preferred source"),
                     preferred
                         .as_ref()
                         .map(|choice| choice.source().as_str().to_owned())
-                        .unwrap_or_else(|| "follows the global priority".to_owned()),
+                        .unwrap_or_else(|| self.t("follows the global priority").to_owned()),
                 ));
                 let mut preference_row = h_flex().gap_2().child(
                     Button::new("prefer-source")
                         .ghost()
                         .small()
-                        .label("Always use this source")
+                        .label(self.t("Always use this source"))
                         .on_click(cx.listener(
                             move |this: &mut Shell,
                                   _: &ClickEvent,
@@ -1795,7 +1908,7 @@ impl Shell {
                         Button::new("clear-source-preference")
                             .ghost()
                             .small()
-                            .label("Clear")
+                            .label(self.t("Clear"))
                             .on_click(cx.listener(
                                 move |this: &mut Shell,
                                       _: &ClickEvent,
@@ -1829,7 +1942,7 @@ impl Shell {
                     Button::new("close-detail")
                         .ghost()
                         .small()
-                        .label("Close")
+                        .label(self.t("Close"))
                         .on_click(cx.listener(
                             |this: &mut Shell,
                              _: &ClickEvent,
@@ -1863,7 +1976,7 @@ impl Shell {
                         .child(
                             Button::new("start-install")
                                 .primary()
-                                .label("Install…")
+                                .label(self.t("Install…"))
                                 .on_click(cx.listener(
                                     |this: &mut Shell,
                                      _: &ClickEvent,
@@ -1877,9 +1990,12 @@ impl Shell {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "Runs winget install for {} in {}. You will see the exact command and agreements first.",
-                                    details.package.id, details.package.source
+                                .child(i18n::fill(
+                                    self.t("Runs winget install for {id} in {source}. You will see the exact command and agreements first."),
+                                    &[
+                                        ("id", details.package.id.as_str()),
+                                        ("source", details.package.source.as_str()),
+                                    ],
                                 )),
                         )
                         .into_any_element()
@@ -1887,7 +2003,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("This source is read-only in this build; no install action is offered.")
+                        .child(self.t("This source is read-only in this build; no install action is offered."))
                         .into_any_element()
                 }
             }
@@ -1905,19 +2021,27 @@ impl Shell {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(format!("Install {}?", request.target.id)),
+                        .child(i18n::fill(
+                            self.t("Install {id}?"),
+                            &[("id", request.target.id.as_str())],
+                        )),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "Source {} · {}",
-                            request.target.source,
-                            offered_version
-                                .as_deref()
-                                .map(|version| format!("offers {version}"))
-                                .unwrap_or_else(|| "version not reported".to_owned())
+                        .child(i18n::fill(
+                            self.t("Source {source} · {offer}"),
+                            &[
+                                ("source", request.target.source.as_str()),
+                                (
+                                    "offer",
+                                    &offered_version
+                                        .as_deref()
+                                        .map(|version| i18n::fill(self.t("offers {version}"), &[("version", version)]))
+                                        .unwrap_or_else(|| self.t("version not reported").to_owned()),
+                                ),
+                            ],
                         )),
                 )
                 .child(
@@ -1925,7 +2049,7 @@ impl Shell {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(
-                            "Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply.",
+                            self.t("Arca will run winget with --accept-package-agreements --accept-source-agreements. This changes software on this device; the source's own checks still apply."),
                         ),
                 )
                 .child(
@@ -1935,7 +2059,7 @@ impl Shell {
                             Button::new("confirm-install")
                                 .primary()
                                 .small()
-                                .label("Confirm install")
+                                .label(self.t("Confirm install"))
                                 .on_click(cx.listener(
                                     |this: &mut Shell,
                                      _: &ClickEvent,
@@ -1949,7 +2073,7 @@ impl Shell {
                             Button::new("cancel-install")
                                 .ghost()
                                 .small()
-                                .label("Cancel")
+                                .label(self.t("Cancel"))
                                 .on_click(cx.listener(
                                     |this: &mut Shell,
                                      _: &ClickEvent,
@@ -1973,7 +2097,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("WinGet does not report reliable progress here; the result is reconciled against installed state when it finishes."),
+                        .child(self.t("WinGet does not report reliable progress here; the result is reconciled against installed state when it finishes.")),
                 )
                 .into_any_element(),
             Action::Finished { outcome } => {
@@ -2007,7 +2131,7 @@ impl Shell {
                         Button::new("dismiss-action")
                             .ghost()
                             .small()
-                            .label("Done")
+                            .label(self.t("Done"))
                             .on_click(cx.listener(
                                 |this: &mut Shell,
                                  _: &ClickEvent,
@@ -2039,7 +2163,7 @@ impl Shell {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Install source priority"),
+                            .child(self.t("Install source priority")),
                     )
                     .child(
                         div()
@@ -2047,8 +2171,7 @@ impl Shell {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(
-                                "Arca installs from the first eligible source below. Updates and \
-                                 uninstalls always use the source that owns the installation.",
+                                self.t("Arca installs from the first eligible source below. Updates and uninstalls always use the source that owns the installation."),
                             ),
                     );
                 for (index, source) in priority.iter().enumerate() {
@@ -2069,7 +2192,7 @@ impl Shell {
                                 v_flex()
                                     .flex_1()
                                     .gap_1()
-                                    .child(div().text_sm().child(provider_label(source.provider())))
+                                    .child(div().text_sm().child(provider_label(self.language, source.provider())))
                                     .child(
                                         div()
                                             .text_xs()
@@ -2081,7 +2204,7 @@ impl Shell {
                                 Button::new(format!("priority-up-{index}"))
                                     .ghost()
                                     .small()
-                                    .label("Up")
+                                    .label(self.t("Up"))
                                     .on_click(cx.listener(
                                         move |this: &mut Shell,
                                               _: &ClickEvent,
@@ -2095,7 +2218,7 @@ impl Shell {
                                 Button::new(format!("priority-down-{index}"))
                                     .ghost()
                                     .small()
-                                    .label("Down")
+                                    .label(self.t("Down"))
                                     .on_click(cx.listener(
                                         move |this: &mut Shell,
                                               _: &ClickEvent,
@@ -2114,7 +2237,7 @@ impl Shell {
                         .pt_4()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Automatic updates"),
+                        .child(self.t("Automatic updates")),
                 );
                 panel = panel.child(
                     div()
@@ -2122,10 +2245,7 @@ impl Shell {
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(
-                            "Automatic installation is off until you turn it on. Arca only \
-                             updates software it observed a manager owning, inside the \
-                             maintenance window, and skips anything needing a prompt, new \
-                             terms or a running app.",
+                            self.t("Automatic installation is off until you turn it on. Arca only updates software it observed a manager owning, inside the maintenance window, and skips anything needing a prompt, new terms or a running app."),
                         ),
                 );
                 panel = panel.child(
@@ -2136,9 +2256,9 @@ impl Shell {
                             Button::new("toggle-automatic-updates")
                                 .small()
                                 .label(if policy.automatic_install() {
-                                    "Automatic installation: On"
+                                    self.t("Automatic installation: On")
                                 } else {
-                                    "Automatic installation: Off"
+                                    self.t("Automatic installation: Off")
                                 })
                                 .on_click(cx.listener(
                                     |this: &mut Shell,
@@ -2149,19 +2269,30 @@ impl Shell {
                                     },
                                 )),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "Window {:02}:{:02}–{:02}:{:02} · {} exact exclusions",
-                                    window.start_minute() / 60,
-                                    window.start_minute() % 60,
-                                    window.end_minute() / 60,
-                                    window.end_minute() % 60,
-                                    policy.exclusions().count()
-                                )),
-                        ),
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            i18n::fill(
+                                self.t("Window {start}–{end} · {count} exact exclusions"),
+                                &[
+                                    (
+                                        "start",
+                                        &format!(
+                                            "{:02}:{:02}",
+                                            window.start_minute() / 60,
+                                            window.start_minute() % 60
+                                        ),
+                                    ),
+                                    (
+                                        "end",
+                                        &format!(
+                                            "{:02}:{:02}",
+                                            window.end_minute() / 60,
+                                            window.end_minute() % 60
+                                        ),
+                                    ),
+                                    ("count", &policy.exclusions().count().to_string()),
+                                ],
+                            ),
+                        )),
                 );
                 panel = panel.child(
                     div()
@@ -2169,8 +2300,7 @@ impl Shell {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(
-                            "Tray and Task Scheduler modes arrive with the updater \
-                             milestone; nothing runs while Arca is closed in this build.",
+                            self.t("Tray and Task Scheduler modes arrive with the updater milestone; nothing runs while Arca is closed in this build."),
                         ),
                 );
                 panel = panel.child(
@@ -2178,7 +2308,7 @@ impl Shell {
                         .pt_4()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Package managers"),
+                        .child(self.t("Package managers")),
                 );
                 panel = panel.child(
                     div()
@@ -2186,30 +2316,43 @@ impl Shell {
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(
-                            "Arca uses the managers already installed on this device. It \
-                             never installs or repairs one silently: the official steps \
-                             below are yours to run.",
+                            self.t("Arca uses the managers already installed on this device. It never installs or repairs one silently: the official steps below are yours to run."),
                         ),
                 );
                 let statuses: Vec<(String, String, String)> = match &self.health {
-                    Health::Probing => vec![("Checking…".to_owned(), String::new(), String::new())],
+                    Health::Probing => {
+                        vec![(self.t("Checking…").to_owned(), String::new(), String::new())]
+                    }
                     Health::Known(statuses) => statuses
                         .iter()
                         .map(|status| {
                             let (state, setup) = match &status.health {
                                 ProviderHealth::Ready {
                                     version: Some(version),
-                                } => (format!("Ready · {version}"), String::new()),
-                                ProviderHealth::Ready { version: None } => {
-                                    ("Ready · version not reported".to_owned(), String::new())
-                                }
+                                } => (
+                                    i18n::fill(
+                                        self.t("Ready · {version}"),
+                                        &[("version", version)],
+                                    ),
+                                    String::new(),
+                                ),
+                                ProviderHealth::Ready { version: None } => (
+                                    self.t("Ready · version not reported").to_owned(),
+                                    String::new(),
+                                ),
                                 ProviderHealth::Missing { guidance } => (
-                                    "Missing".to_owned(),
-                                    format!("{guidance} {}", official_setup(status.label)),
+                                    self.t("Missing").to_owned(),
+                                    format!(
+                                        "{guidance} {}",
+                                        official_setup(self.language, status.label)
+                                    ),
                                 ),
                                 ProviderHealth::Broken { reason } => (
-                                    "Broken".to_owned(),
-                                    format!("{reason} {}", official_setup(status.label)),
+                                    self.t("Broken").to_owned(),
+                                    format!(
+                                        "{reason} {}",
+                                        official_setup(self.language, status.label)
+                                    ),
                                 ),
                             };
                             (status.label.to_owned(), state, setup)
@@ -2239,7 +2382,7 @@ impl Shell {
                     Button::new("reprobe-sources")
                         .ghost()
                         .small()
-                        .label("Check again")
+                        .label(self.t("Check again"))
                         .on_click(cx.listener(
                             |this: &mut Shell,
                              _: &ClickEvent,
@@ -2256,7 +2399,7 @@ impl Shell {
                         .pt_4()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Interface"),
+                        .child(self.t("Interface")),
                 );
                 panel = panel.child(
                     h_flex()
@@ -2264,7 +2407,9 @@ impl Shell {
                         .gap_3()
                         .items_center()
                         .child(div().text_sm().child(
-                            "Advanced mode — show package ids, providers and exact identity",
+                            self.t(
+                                "Advanced mode — show package ids, providers and exact identity",
+                            ),
                         ))
                         .child(
                             Switch::new("advanced-mode")
@@ -2280,31 +2425,71 @@ impl Shell {
                         ),
                 );
                 panel = panel.child(
+                    h_flex()
+                        .max_w(px(640.))
+                        .gap_3()
+                        .items_center()
+                        .child(div().text_sm().child(self.t("Language")))
+                        .child(
+                            Button::new("language-en")
+                                .ghost()
+                                .small()
+                                .label("English")
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.set_language(Language::En, cx);
+                                    },
+                                )),
+                        )
+                        .child(
+                            Button::new("language-zh-cn")
+                                .ghost()
+                                .small()
+                                .label("简体中文")
+                                .on_click(cx.listener(
+                                    |this: &mut Shell,
+                                     _: &ClickEvent,
+                                     _: &mut Window,
+                                     cx: &mut Context<Shell>| {
+                                        this.set_language(Language::ZhCn, cx);
+                                    },
+                                )),
+                        ),
+                );
+                panel = panel.child(
                     div()
                         .pt_4()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Offline data"),
+                        .child(self.t("Offline data")),
                 );
                 panel = panel.child(
                     h_flex()
                         .max_w(px(640.))
                         .gap_3()
                         .items_center()
-                        .child(div().text_sm().child(format!(
-                            "{} cached search(es) · inventory {}",
-                            self.cache.search_count(),
-                            if self.cache.cached_inventory().is_some() {
-                                "cached"
-                            } else {
-                                "not cached"
-                            }
+                        .child(div().text_sm().child(i18n::fill(
+                            self.t("{count} cached search(es) · inventory {state}"),
+                            &[
+                                ("count", &self.cache.search_count().to_string()),
+                                (
+                                    "state",
+                                    if self.cache.cached_inventory().is_some() {
+                                        self.t("cached")
+                                    } else {
+                                        self.t("not cached")
+                                    },
+                                ),
+                            ],
                         )))
                         .child(
                             Button::new("clear-cache")
                                 .ghost()
                                 .small()
-                                .label("Clear cache")
+                                .label(self.t("Clear cache"))
                                 .on_click(cx.listener(
                                     |this: &mut Shell,
                                      _: &ClickEvent,
@@ -2380,8 +2565,15 @@ impl Shell {
                         let advanced = this.preferences.advanced();
                         range
                             .map(|index| {
-                                Shell::row_element(&apps[index], index, advanced, &theme, cx)
-                                    .into_any_element()
+                                Shell::row_element(
+                                    &apps[index],
+                                    index,
+                                    advanced,
+                                    this.language,
+                                    &theme,
+                                    cx,
+                                )
+                                .into_any_element()
                             })
                             .collect::<Vec<AnyElement>>()
                     },
@@ -2400,24 +2592,32 @@ impl Shell {
 }
 
 /// Official, documented recovery path for one package manager.
-fn official_setup(label: &str) -> &'static str {
-    match label {
-        "WinGet" | "Store" => "Install App Installer from Microsoft Store (product 9NBLGGH4NNS1).",
-        "Scoop" => {
-            "Official per-user setup: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; \
-             irm get.scoop.sh | iex"
-        }
-        _ => "",
-    }
+fn official_setup(language: Language, label: &str) -> &'static str {
+    i18n::tr(
+        language,
+        match label {
+            "WinGet" | "Store" => {
+                "Install App Installer from Microsoft Store (product 9NBLGGH4NNS1)."
+            }
+            "Scoop" => {
+                "Official per-user setup: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; \
+                 irm get.scoop.sh | iex"
+            }
+            _ => "",
+        },
+    )
 }
 
 /// Human-readable name of a package source provider.
-fn provider_label(provider: ProviderKind) -> &'static str {
-    match provider {
-        ProviderKind::Winget => "WinGet community",
-        ProviderKind::MsStore => "Microsoft Store",
-        ProviderKind::Scoop => "Scoop",
-    }
+fn provider_label(language: Language, provider: ProviderKind) -> &'static str {
+    i18n::tr(
+        language,
+        match provider {
+            ProviderKind::Winget => "WinGet community",
+            ProviderKind::MsStore => "Microsoft Store",
+            ProviderKind::Scoop => "Scoop",
+        },
+    )
 }
 
 /// A labelled detail field: muted caption above its value.
