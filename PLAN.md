@@ -244,6 +244,12 @@ Goal: resolve the risks before building a large UI or repository.
 
 **M0 evidence status (2026-12-16, host Windows 11 build 26300.10251, Rust 1.100.1 MSVC, winget v1.30.320, Scoop v0.6.0):** workspace builds and all four AGENTS.md checks pass locally; native GPUI Kit window opens and sidebar/search/5,000-row virtual list/theme switch work via `cua-driver`; Solid, Acrylic (`Blurred`) and Mica were visually verified with a patterned backdrop and Solid fallback — no upstream patch needed. CI workflow and `Cargo.lock` are committed; the GitHub Actions run has not been observed yet. All three source families have read-only spikes recorded in `docs/decisions/0003-provider-integration.md`: WinGet CLI and the official `Microsoft.WinGet.Client` 1.30.320 module (loaded from an extracted nupkg, not installed), a live Scoop `v0.6.0` installed per-user after explicit authorization, and msstore discovery/details. Timings, metadata coverage and the provisional cache/matching strategy are in `docs/decisions/0005-catalog-and-cache.md`; the WinGet transport decision (CLI only for M1, module/COM deferred) is in `docs/decisions/0006-winget-transport-and-baseline.md`, along with the provisional Windows baseline and the host install/rollback record. Remaining unverified: Store inventory/identity correlation (known upstream `winget` limitation; Appx package APIs planned), Store eligibility/install semantics, Scoop inventory rows with real installed apps, and console encoding when launched from the Rust process. **Gate not fully met / phase not complete:** boxes left unchecked are open — minimum supported Windows 11 build Q05 (only build 26300 tested) and guided setup verification, which requires an authorized disposable Windows VM and was not performed. Maintainer decision 2026-12-16: no VM is available, VM-dependent verification is explicitly waived for development and recorded as accepted risk in ADR 0006; those boxes remain unchecked and are release gates. No real mutating tests were run.
 
+**Windows build probe (2026-12-17):** the diagnostics report now carries the real
+OS build, read through ntdll's `RtlGetVersion` in
+`crates/arca-app/src/windows_version.rs` (`GetVersionExW` reports 6.2 without an
+application manifest). The host reads `windows 10.0 (build 26300) x86_64`; the
+minimum-build proposal is `docs/decisions/0013-minimum-windows-build.md`.
+
 ### Test environment policy (maintainer decision, 2026-12-16)
 
 No dedicated Windows virtual machine is currently available. The development host may be used for development, compilation, UI debugging and read-only integration tests. Automated tests use mock providers, captured fixtures and GitHub Actions; development does not stop because isolated-environment checks are unavailable.
@@ -489,7 +495,7 @@ The maintainer must approve real mutating VM tests, material product scope chang
 
 | ID | Question | Proposed working baseline | When blocking |
 |---|---|---|---|
-| Q05 | Minimum Windows 11 build and support policy? | Test maintained Windows 11 x64 builds, require a verified GPUI baseline, document material fallback; do not imply all Windows 11 builds work. | M0 platform matrix |
+| Q05 | Minimum Windows 11 build and support policy? | Test maintained Windows 11 x64 builds, require a verified GPUI baseline, document material fallback; do not imply all Windows 11 builds work. | M0 platform matrix — proposal in `docs/decisions/0013-minimum-windows-build.md` (minimum 26100); only build 26300 has been run, decision pending |
 | Q06 | First external interface, grant scope/lifetime, local transport and caller authentication? | CLI first, then local API and MCP; deny by default, user-created narrow revocable grants, explicit safe limits, audit and no privileged bypass. | Post-release interface ADR; not a desktop implementation blocker |
 | Q07 | Distribution/installer and signing policy? | Reproducible Windows artifact, document unsigned warning if applicable, no bypass; decide installer format and signing before RC. | M4 |
 

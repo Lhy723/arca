@@ -11,6 +11,7 @@ mod material;
 mod shell;
 mod sources;
 mod tray;
+mod windows_version;
 
 use gpui_kit::*;
 

@@ -2007,7 +2007,10 @@ impl Shell {
     fn diagnostics_report(&self) -> DiagnosticsReport {
         let mut report = DiagnosticsReport {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
-            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            os: crate::windows_version::describe(
+                crate::windows_version::current(),
+                std::env::consts::ARCH,
+            ),
             sources: Vec::new(),
             metrics: Vec::new(),
             jobs: Vec::new(),
