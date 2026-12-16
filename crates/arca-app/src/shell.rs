@@ -295,6 +295,7 @@ impl Shell {
             curated: None,
             pass_note: None,
         };
+        shell.search.update(cx, |state, cx| state.focus(window, cx));
         if let Some(warning) = collections_warning {
             shell.cache_warning = Some(match shell.cache_warning.take() {
                 Some(existing) => format!("{existing} {warning}"),
