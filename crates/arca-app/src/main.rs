@@ -3,6 +3,7 @@
 mod assets;
 mod catalog;
 mod clock;
+mod diagnostics;
 mod i18n;
 mod material;
 mod shell;
@@ -33,11 +34,14 @@ fn window_options(cx: &App) -> WindowOptions {
 }
 
 fn main() {
-    application().with_assets(assets::AppAssets).run(|cx| {
+    let started = std::time::Instant::now();
+    application().with_assets(assets::AppAssets).run(move |cx| {
         init(cx);
         let options = window_options(cx);
-        open_window(options, cx, |window, cx| {
-            cx.new(|cx| Shell::new(window, cx))
+        open_window(options, cx, move |window, cx| {
+            let shell = cx.new(|cx| Shell::new(window, cx));
+            diagnostics::record("first_shell", started.elapsed().as_millis());
+            shell
         })
         .detach_and_log_err(cx);
     });

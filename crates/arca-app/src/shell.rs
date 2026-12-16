@@ -400,6 +400,7 @@ impl Shell {
         cx.notify();
 
         let registry = self.registry.clone();
+        let started = std::time::Instant::now();
         let task = cx
             .background_executor()
             .spawn(async move { catalog::search(query, &registry) });
@@ -409,6 +410,7 @@ impl Shell {
                 if shell.generation != generation {
                     return;
                 }
+                crate::diagnostics::record("search", started.elapsed().as_millis());
                 if outcome.apps.is_empty() && !outcome.failures.is_empty() {
                     if let Some(cached) = shell.cache.cached_search(&outcome.query) {
                         shell.item_sizes = catalog::item_sizes(cached.apps.len());

@@ -297,6 +297,8 @@ Goal: prove Arca is a unified store rather than a single-manager wrapper.
 
 **M2 keyboard result navigation (2026-12-16, host-verified).** The Discover list is a focusable, tab-stop panel: Up/Down move a highlighted cursor clamped to the visible rows, Enter opens the highlighted package and Escape closes the detail pane. Host evidence: `cua-driver` Down moved the highlight from `OpenCherry Desktop` to `GitNodes` and Return opened exactly that package (`AndreaBozzo.GitNodes`). Focus-ring visibility and screen-reader announcement of the cursor remain unverified.
 
+**Performance baseline (2026-12-16, release build, host).** `ARCA_DIAGNOSTICS=1` writes local JSONL timing records to `%LOCALAPPDATA%\Arca\logs\diagnostics.jsonl` and never affects behaviour otherwise. Measured on this host (Windows 11 26300, Rust 1.100 release, 28.7 MB exe): first shell 251 ms after process start; `git` search 1.27 s and `7zip` 1.08 s across three sources, with one `vlc` query at 5.13 s (Store query outlier); idle working set 84.3 MB after those searches. These are single observations, not a benchmark suite; the outlier needs provider-level attribution before it can be called a defect.
+
 **Gate:** WinGet community, Scoop and Microsoft Store each meet their approved capability contract in authorized real Windows smoke tests; guided setup and unavailable-source recovery are verified. Mixed-source results display coherently without unsafe identity merges; operations route to exact sources; existing installs are not silently converted or duplicated. Cache/network failures do not destroy previously observed records. A required missing source blocks the formal release.
 
 ### M2A — Automatic update policy and execution
