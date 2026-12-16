@@ -4,12 +4,16 @@
 //! Cargo metadata; `--check` fails when the committed inventory is stale. The
 //! inventory is evidence for the license review required before distribution,
 //! not a substitute for bundling the actual license texts and notices.
+//! `cargo run -p xtask -- bench-search` measures the in-process provider search
+//! and catalog build path against fixed latency ceilings.
 
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+
+mod bench;
 
 const NOTICES_PATH: &str = "docs/third-party-notices.md";
 
@@ -25,7 +29,10 @@ fn run() -> Result<(), String> {
     match args.as_slice() {
         [command] if command == "notices" => write_notices(false),
         [command, flag] if command == "notices" && flag == "--check" => write_notices(true),
-        _ => Err(String::from("usage: xtask notices [--check]")),
+        [command] if command == "bench-search" => bench::run(),
+        _ => Err(String::from(
+            "usage: xtask notices [--check] | xtask bench-search",
+        )),
     }
 }
 

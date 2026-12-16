@@ -7,8 +7,9 @@ license.workspace = true
 publish = false
 description = "Repository maintenance tasks: dependency inventory and notice generation"
 
-[dependencies]
-serde_json.workspace = true
+ [dependencies]
+ arca-core = { path = "../arca-core" }
+ serde_json.workspace = true
 
 [lints]
 workspace = true
