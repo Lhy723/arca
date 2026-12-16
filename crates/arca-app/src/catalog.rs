@@ -288,6 +288,32 @@ mod tests {
     }
 
     #[test]
+    fn equal_names_from_distinct_packages_stay_separate() {
+        let winget = CatalogApp::new(
+            "Git",
+            vec![PackageRef::new(
+                ProviderKind::Winget,
+                SourceId::new("winget").unwrap(),
+                PackageId::new("Git.Git").unwrap(),
+            )],
+        )
+        .unwrap();
+        let scoop = CatalogApp::new(
+            "git",
+            vec![PackageRef::new(
+                ProviderKind::Scoop,
+                SourceId::new("main").unwrap(),
+                PackageId::new("git").unwrap(),
+            )],
+        )
+        .unwrap();
+        let mut apps = Vec::new();
+        push_unique(&mut apps, vec![winget]);
+        push_unique(&mut apps, vec![scoop]);
+        assert_eq!(apps.len(), 2, "names alone must never merge offerings");
+    }
+
+    #[test]
     fn identical_offerings_are_shown_once() {
         let package = PackageRef::new(
             ProviderKind::Winget,

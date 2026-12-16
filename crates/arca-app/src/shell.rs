@@ -14,8 +14,8 @@ use arca_core::{
     ClosedWindowMode, Consent, Decision, DiagnosticsReport, IdentityRegistry, InstallScope,
     InstalledInstance, JobReport, Language, MaintenanceWindow, MappingGroup, OperationKind,
     OperationRequest, Ownership, PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind,
-    Selection, SourceKey, SourceReport, UpdateInteractions, UpdatePlan, UpdateTarget, select,
-    update_plan,
+    Selection, SourceKey, SourceReport, UpdateInteractions, UpdatePlan, UpdatePolicy, UpdateTarget,
+    select, update_plan,
 };
 
 use arca_runtime::{AuditRecord, PassPaths};
@@ -2098,19 +2098,12 @@ impl Shell {
     }
 
     fn library_visible(&self, instance: &InstalledInstance) -> bool {
-        match self.library_filter {
-            LibraryFilter::All => true,
-            LibraryFilter::Updates => match &self.updates {
-                Updates::Ready(rows) => rows
-                    .iter()
-                    .any(|row| row.update.instance.package.id == instance.package.id),
-                _ => false,
-            },
-            LibraryFilter::Excluded => self
-                .preferences
-                .update_policy()
-                .is_excluded(&UpdateTarget::of(instance)),
-        }
+        instance_visible(
+            instance,
+            self.library_filter,
+            &self.updates,
+            self.preferences.update_policy(),
+        )
     }
 
     fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -4005,6 +3998,28 @@ fn cache_age(language: Language, now: u64, observed: u64) -> String {
 }
 
 /// A muted, centered message for an empty or pending pane.
+/// Whether one observed installation belongs in the Library list.
+///
+/// Instances are never deduplicated: the same package installed for a user and
+/// for all users is two observed installations, and the list must show both.
+fn instance_visible(
+    instance: &InstalledInstance,
+    filter: LibraryFilter,
+    updates: &Updates,
+    policy: &UpdatePolicy,
+) -> bool {
+    match filter {
+        LibraryFilter::All => true,
+        LibraryFilter::Updates => match updates {
+            Updates::Ready(rows) => rows
+                .iter()
+                .any(|row| row.update.instance.package.id == instance.package.id),
+            _ => false,
+        },
+        LibraryFilter::Excluded => policy.is_excluded(&UpdateTarget::of(instance)),
+    }
+}
+
 fn empty_pane(theme: &Theme, message: impl Into<gpui_kit::SharedString>) -> AnyElement {
     div()
         .size_full()
@@ -4067,6 +4082,21 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{advance_selection, is_openable_url, shifted_window, store_page_url};
+
+    fn instance(scope: InstallScope) -> InstalledInstance {
+        InstalledInstance {
+            package: PackageRef::new(
+                ProviderKind::Winget,
+                SourceId::new("winget").unwrap(),
+                PackageId::new("Git.Git").unwrap(),
+            ),
+            installed_version: "2.47.1".to_owned(),
+            scope,
+            ownership: Ownership::Observed {
+                provider: ProviderKind::Winget,
+            },
+        }
+    }
 
     #[test]
     fn selection_starts_and_clamps_within_the_list() {
