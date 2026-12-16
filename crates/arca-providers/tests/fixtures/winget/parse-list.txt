@@ -1,0 +1,9 @@
+Name                                  Id                              Version       Available     Source
+--------------------------------------------------------------------------------------------------------
+微信读书  专业版                      Tencent.WeChatRead              8.2.0                       winget
+Visual  Studio  Code                  Microsoft.VisualStudioCode      1.100.0                     winget
+Truncated  Row                        Contoso.Truncated               1.0.0
+Broken  Id                            Contoso.Broken…                 1.0.0                       winget
+Broken  Version                       Contoso.Version                 9.9…                        winget
+Other  App                            Other.App                       1.0                         msstore
+7-Zip                                 7zip.7zip                       26.03         26.06         winget

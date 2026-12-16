@@ -1,0 +1,11 @@
+Name                                  Id                              Version       Available     Source
+--------------------------------------------------------------------------------------------------------
+微信读书  专业版                      Tencent.WeChatRead              8.2.0         8.3.0         winget
+Truncated  Row                        Contoso.Truncated               1.0.0
+Broken  Id                            Contoso.Broken…                 1.0.0         2.0.0         winget
+Broken  Available                     Contoso.Avail                   1.0.0         2.0…          winget
+Broken  Installed                     Contoso.Installed               1.0…          2.0.0         winget
+Visual  Studio  Code                  Microsoft.VisualStudioCode      1.100.0       1.101.0       winget
+Other  App                            Other.App                       1.0.0         1.1.0         msstore
+51 upgrades available.
+1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.

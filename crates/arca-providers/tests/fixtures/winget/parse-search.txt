@@ -1,0 +1,9 @@
+Name                                      Id                                    Version       Match             Source
+----------------------------------------------------------------------------------------------------------------------
+微信读书  专业版                          Tencent.WeChatRead                    8.2.0         Tag: 微信         winget
+Broken  Id                                Contoso.Broken…                       1.0.0         Tag: broken       winget
+Visual  Studio  Code  Insiders            Microsoft.VisualStudioCode.Insiders   1.100.0       Tag: editor       winget
+Truncated  App  Name                      Contoso.TruncatedApp
+Partial  Row
+Truncated  Version                        Contoso.OldVersion                    2.5…          Tag: old          winget
+Git                                       Git.Git                               2.56.1.2      Moniker: git      winget

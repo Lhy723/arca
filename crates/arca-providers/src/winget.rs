@@ -15,8 +15,16 @@ use arca_core::{
 use crate::runner::{CommandOutput, CommandRequest, CommandRunner};
 use crate::table;
 
-/// Exit code WinGet returns when a query matches nothing.
-const NO_MATCH_CODE: i32 = -1_978_335_212;
+/// Exit code WinGet returns when a query matches nothing (`0x8A15_0014`).
+const NO_MATCH_CODE: i32 = 0x8A15_0014u32 as i32;
+
+/// WinGet prints these messages when a command has no matching result.
+const NO_PACKAGE_MARKER: &str = "No package found matching input criteria.";
+const NO_INSTALLED_PACKAGE_PREFIX: &str = "No installed package found";
+const NO_UPDATES_MARKER: &str = "No applicable update found";
+
+/// WinGet shortens cells that do not fit the console width with this marker.
+const TRUNCATION_MARKER: char = '…';
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -172,10 +180,9 @@ impl<R: CommandRunner> WingetProvider<R> {
         if output.code == Some(0) {
             return Ok(());
         }
-        let reported = format!("{}\n{}", output.stdout, output.stderr);
         if output.code == Some(NO_MATCH_CODE)
-            || reported.contains("No package found matching input criteria.")
-            || reported.contains("No installed package found matching input criteria.")
+            || outputs_contain(&output, NO_PACKAGE_MARKER)
+            || outputs_contain(&output, NO_INSTALLED_PACKAGE_PREFIX)
         {
             return Err(ProviderError::NotFound);
         }
@@ -309,10 +316,19 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
         require_success(&output)?;
 
         let rows = parse_table(&output.stdout, &["Name", "Id", "Version"])?;
-        rows.into_iter()
-            .take(limit)
-            .map(|row| self.app_from_row(&row))
-            .collect()
+        let mut apps = Vec::new();
+        for row in rows {
+            if apps.len() >= limit {
+                break;
+            }
+            // A narrow console can cut a row before its id; that row cannot
+            // identify a package, while later rows remain usable.
+            if is_truncated_row(&row) {
+                continue;
+            }
+            apps.push(self.app_from_row(&row)?);
+        }
+        Ok(apps)
     }
 
     fn details(&self, package: &PackageRef) -> ProviderResult<CatalogDetails> {
@@ -346,7 +362,7 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             INVENTORY_TIMEOUT,
         );
         let output = self.run(&request)?;
-        if output.code == Some(0) && output.stdout.contains("No installed package found") {
+        if is_empty_inventory(&output) {
             return Ok(Vec::new());
         }
         require_success(&output)?;
@@ -362,14 +378,21 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             if row.get(4).copied().unwrap_or_default() != self.source.as_str() {
                 continue;
             }
-            let id = PackageId::new(required_cell(&row, 1)?).map_err(|error| {
-                ProviderError::InvalidOutput {
-                    reason: format!("invalid package id: {error}"),
-                }
+            let id_cell = row.get(1).copied().unwrap_or_default().trim();
+            let version_cell = row.get(2).copied().unwrap_or_default().trim();
+            if id_cell.is_empty()
+                || version_cell.is_empty()
+                || is_truncated_cell(id_cell)
+                || is_truncated_cell(version_cell)
+            {
+                continue;
+            }
+            let id = PackageId::new(id_cell).map_err(|error| ProviderError::InvalidOutput {
+                reason: format!("invalid package id: {error}"),
             })?;
             instances.push(InstalledInstance {
                 package: PackageRef::new(ProviderKind::Winget, self.source.clone(), id),
-                installed_version: required_cell(&row, 2)?,
+                installed_version: version_cell.to_owned(),
                 scope: InstallScope::Unknown,
                 ownership: Ownership::Observed {
                     provider: ProviderKind::Winget,
@@ -391,10 +414,7 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             QUERY_TIMEOUT,
         );
         let output = self.run(&request)?;
-        let no_updates = output.code == Some(NO_MATCH_CODE)
-            || output.stdout.contains("No installed package found")
-            || output.stdout.contains("No applicable update found");
-        if no_updates {
+        if has_no_updates(&output) {
             return Ok(Vec::new());
         }
         require_success(&output)?;
@@ -405,30 +425,36 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
         )?;
         let mut updates = Vec::new();
         for row in rows {
-            // Footer lines ("51 upgrades available.") do not fill every column.
-            if row.len() < 5 || row.get(4).copied().unwrap_or_default() != self.source.as_str() {
+            // Footer lines ("51 upgrades available.") leave Source empty and
+            // are skipped here; only rows attributed to this source are updates.
+            if row.get(4).copied().unwrap_or_default() != self.source.as_str() {
                 continue;
             }
-            let id = PackageId::new(required_cell(&row, 1)?).map_err(|error| {
-                ProviderError::InvalidOutput {
-                    reason: format!("invalid package id: {error}"),
-                }
+            let id_cell = row.get(1).copied().unwrap_or_default().trim();
+            let installed_cell = row.get(2).copied().unwrap_or_default().trim();
+            let available_cell = row.get(3).copied().unwrap_or_default().trim();
+            if [id_cell, installed_cell, available_cell]
+                .iter()
+                .any(|cell| cell.is_empty() || is_truncated_cell(cell))
+            {
+                continue;
+            }
+            let id = PackageId::new(id_cell).map_err(|error| ProviderError::InvalidOutput {
+                reason: format!("invalid package id: {error}"),
             })?;
-            let installed_version = required_cell(&row, 2)?;
-            let available_version = required_cell(&row, 3)?;
-            if available_version == installed_version {
+            if available_cell == installed_cell {
                 continue;
             }
             updates.push(AvailableUpdate {
                 instance: InstalledInstance {
                     package: PackageRef::new(self.kind, self.source.clone(), id),
-                    installed_version,
+                    installed_version: installed_cell.to_owned(),
                     scope: InstallScope::Unknown,
                     ownership: Ownership::Observed {
                         provider: self.kind,
                     },
                 },
-                available_version,
+                available_version: available_cell.to_owned(),
             });
         }
         Ok(updates)
@@ -454,12 +480,7 @@ impl<R: CommandRunner> WingetProvider<R> {
     fn app_from_row(&self, row: &[&str]) -> ProviderResult<CatalogApp> {
         let name = required_cell(row, 0)?;
         let id = required_cell(row, 1)?;
-        if id.ends_with('…') {
-            return Err(ProviderError::InvalidOutput {
-                reason: "winget truncated a package id; the row cannot be used".to_owned(),
-            });
-        }
-        let version = row.get(2).copied().unwrap_or_default();
+        let version = row.get(2).copied().unwrap_or_default().trim();
         let package = PackageRef::new(
             self.kind,
             self.source.clone(),
@@ -471,7 +492,7 @@ impl<R: CommandRunner> WingetProvider<R> {
             CatalogApp::new(name, vec![package]).map_err(|error| ProviderError::InvalidOutput {
                 reason: format!("invalid catalog app: {error}"),
             })?;
-        if !version.is_empty() && version != "Unknown" {
+        if !version.is_empty() && version != "Unknown" && !is_truncated_cell(version) {
             app = app.with_version(version);
         }
         Ok(app)
@@ -516,11 +537,31 @@ fn parse_version(stdout: &str) -> Option<String> {
         .map(|line| line.trim_start_matches(['v', 'V']).to_owned())
 }
 
+fn outputs_contain(output: &CommandOutput, marker: &str) -> bool {
+    output.stdout.contains(marker) || output.stderr.contains(marker)
+}
+
 fn is_no_match(output: &CommandOutput) -> bool {
     output.code == Some(NO_MATCH_CODE)
         || output
             .stdout
             .contains("No package found matching input criteria.")
+}
+
+fn has_no_updates(output: &CommandOutput) -> bool {
+    output.code == Some(NO_MATCH_CODE)
+        || outputs_contain(output, NO_INSTALLED_PACKAGE_PREFIX)
+        || outputs_contain(output, NO_UPDATES_MARKER)
+}
+
+fn is_truncated_cell(cell: &str) -> bool {
+    cell.trim_end().ends_with(TRUNCATION_MARKER)
+}
+
+fn is_truncated_row(row: &[&str]) -> bool {
+    let name = row.first().copied().unwrap_or_default().trim();
+    let id = row.get(1).copied().unwrap_or_default().trim();
+    name.is_empty() || id.is_empty() || is_truncated_cell(id)
 }
 
 fn require_success(output: &CommandOutput) -> ProviderResult<()> {
@@ -586,7 +627,9 @@ fn parse_details(text: &str, package: &PackageRef) -> ProviderResult<CatalogDeta
                 .ok_or_else(|| ProviderError::InvalidOutput {
                     reason: format!("continuation without a field: {line}"),
                 })?;
-            value.push('\n');
+            if !value.is_empty() {
+                value.push('\n');
+            }
             value.push_str(continuation.trim_end());
             continue;
         }
