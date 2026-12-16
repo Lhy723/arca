@@ -203,6 +203,24 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Official per-user setup: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; irm get.scoop.sh | iex" => {
                 "官方按用户安装：Set-ExecutionPolicy RemoteSigned -Scope CurrentUser；irm get.scoop.sh | iex"
             }
+            "Prerequisite: nothing to sign in to; App Installer itself ships from Microsoft." => {
+                "前提：无需登录；应用安装程序本身由 Microsoft 提供。"
+            }
+            "What changes: the App Installer package is installed or repaired for this device." => {
+                "会改变什么：为本机安装或修复应用安装程序包。"
+            }
+            "Official step: open the Store page for product 9NBLGGH4NNS1 and choose Install." => {
+                "官方步骤：打开产品 9NBLGGH4NNS1 的商店页面并选择安装。"
+            }
+            "Prerequisite: PowerShell 5.1 or later; no administrator rights are needed." => {
+                "前提：PowerShell 5.1 或更高版本；不需要管理员权限。"
+            }
+            "What changes: only your own profile gets a scoop directory and a per-user execution policy." => {
+                "会改变什么：只在你的用户配置文件中创建 scoop 目录，并设置当前用户的执行策略。"
+            }
+            "Official step: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; irm get.scoop.sh | iex" => {
+                "官方步骤：Set-ExecutionPolicy RemoteSigned -Scope CurrentUser；irm get.scoop.sh | iex"
+            }
             "Arca" => "Arca",
             "Another Arca process is already running a pass." => "另一个 Arca 进程正在执行维护。",
             "Automatic installation is off, so the pass recorded nothing." => {

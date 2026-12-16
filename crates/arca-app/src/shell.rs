@@ -3980,9 +3980,9 @@ impl Shell {
                             self.t("Arca uses the managers already installed on this device. It never installs or repairs one silently: the official steps below are yours to run."),
                         ),
                 );
-                let statuses: Vec<(String, String, String)> = match &self.health {
+                let statuses: Vec<(String, String, Vec<String>)> = match &self.health {
                     Health::Probing => {
-                        vec![(self.t("Checking…").to_owned(), String::new(), String::new())]
+                        vec![(self.t("Checking…").to_owned(), String::new(), Vec::new())]
                     }
                     Health::Known(statuses) => statuses
                         .iter()
@@ -3995,25 +3995,19 @@ impl Shell {
                                         self.t("Ready · {version}"),
                                         &[("version", version)],
                                     ),
-                                    String::new(),
+                                    Vec::new(),
                                 ),
                                 ProviderHealth::Ready { version: None } => (
                                     self.t("Ready · version not reported").to_owned(),
-                                    String::new(),
+                                    Vec::new(),
                                 ),
                                 ProviderHealth::Missing { guidance } => (
                                     self.t("Missing").to_owned(),
-                                    format!(
-                                        "{guidance} {}",
-                                        official_setup(self.language, status.label)
-                                    ),
+                                    setup_lines(self.language, status.label, guidance),
                                 ),
                                 ProviderHealth::Broken { reason } => (
                                     self.t("Broken").to_owned(),
-                                    format!(
-                                        "{reason} {}",
-                                        official_setup(self.language, status.label)
-                                    ),
+                                    setup_lines(self.language, status.label, reason),
                                 ),
                             };
                             (status.label.to_owned(), state, setup)
@@ -4030,12 +4024,16 @@ impl Shell {
                         ),
                     );
                     if !setup.is_empty() {
-                        row = row.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(setup),
-                        );
+                        let mut block = v_flex().max_w(px(640.)).gap_1();
+                        for line in setup {
+                            block = block.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(line),
+                            );
+                        }
+                        row = row.child(block);
                     }
                     panel = panel.child(row);
                 }
@@ -4570,20 +4568,29 @@ fn is_openable_url(value: &str) -> bool {
 }
 
 /// Official, documented recovery path for one package manager.
-fn official_setup(language: Language, label: &str) -> &'static str {
-    i18n::tr(
-        language,
-        match label {
-            "WinGet" | "Store" => {
-                "Install App Installer from Microsoft Store (product 9NBLGGH4NNS1)."
-            }
-            "Scoop" => {
-                "Official per-user setup: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; \
-                 irm get.scoop.sh | iex"
-            }
-            _ => "",
-        },
-    )
+/// What starting from scratch costs, for a provider that is missing or broken:
+/// the prerequisite, the change it makes, and the official step. The probe's
+/// own message leads, so the user reads why before what.
+fn setup_lines(language: Language, label: &str, message: &str) -> Vec<String> {
+    let mut lines = vec![message.to_owned()];
+    for english in match label {
+        "WinGet" | "Store" => [
+            "Prerequisite: nothing to sign in to; App Installer itself ships from Microsoft.",
+            "What changes: the App Installer package is installed or repaired for this device.",
+            "Official step: open the Store page for product 9NBLGGH4NNS1 and choose Install.",
+        ],
+        "Scoop" => [
+            "Prerequisite: PowerShell 5.1 or later; no administrator rights are needed.",
+            "What changes: only your own profile gets a scoop directory and a per-user execution policy.",
+            "Official step: Set-ExecutionPolicy RemoteSigned -Scope CurrentUser; irm get.scoop.sh | iex",
+        ],
+        _ => ["", "", ""],
+    } {
+        if !english.is_empty() {
+            lines.push(i18n::tr(language, english).to_owned());
+        }
+    }
+    lines
 }
 
 /// Human-readable name of a package source provider.
@@ -4859,9 +4866,9 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{
-        DetailOffer, EscapeAction, LibraryFilter, Section, Updates, advance_selection,
+        DetailOffer, EscapeAction, Language, LibraryFilter, Section, Updates, advance_selection,
         detail_offer, escape_action, installed_in, instance_visible, is_openable_url,
-        lists_to_reload, shifted_window, store_page_url, uninstall_available,
+        lists_to_reload, setup_lines, shifted_window, store_page_url, uninstall_available,
     };
     use arca_core::{
         InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
@@ -4943,6 +4950,25 @@ mod tests {
         assert_eq!(lists_to_reload(Section::Discover), (true, false));
         assert_eq!(lists_to_reload(Section::Tasks), (true, false));
         assert_eq!(lists_to_reload(Section::Settings), (true, false));
+    }
+
+    #[test]
+    fn a_missing_manager_shows_why_then_what_it_costs() {
+        // The probe's own message leads; each provider then states the
+        // prerequisite, the change and the official step, in the chosen
+        // language, so a user never reads a bare "Missing".
+        let winget = setup_lines(Language::En, "WinGet", "App Installer was not found.");
+        assert_eq!(winget.len(), 4);
+        assert_eq!(winget[0], "App Installer was not found.");
+        assert!(winget[2].starts_with("What changes:"));
+        assert!(winget[3].contains("9NBLGGH4NNS1"));
+
+        let scoop = setup_lines(Language::ZhCn, "Scoop", "Scoop was not found.");
+        assert_eq!(scoop.len(), 4);
+        assert!(scoop[3].contains("get.scoop.sh"));
+
+        let unknown = setup_lines(Language::En, "Something", "Broken.");
+        assert_eq!(unknown, vec!["Broken.".to_owned()]);
     }
 
     #[test]
