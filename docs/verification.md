@@ -1,0 +1,78 @@
+# Verification matrix
+
+Evidence for the cross-cutting safety and correctness claims in [`AGENTS.md`](../AGENTS.md). Source-by-source capability evidence lives in [`SOURCES.md`](SOURCES.md); this page covers the properties that hold across all sources, plus the gaps that remain blocked.
+
+Legend: **test** = deterministic test in the workspace (`cargo test --workspace`), **host** = read-only observation on the verified host, **live** = a consented mutation performed once, **blocked** = cannot be verified here without a disposable Windows environment or maintainer authorization.
+
+## Argument handling and injection
+
+| Claim | Evidence |
+| --- | --- |
+| No shell string is ever built from package data | **test** `arca-providers/src/runner.rs::request_keeps_arguments_verbatim`, `winget.rs::exact_arguments`, `scoop.rs` command construction tests; providers pass `Vec<String>` to `Command::new(...).args(...)`, no `cmd /c`, no PowerShell interpolation |
+| The consent preview equals the executed arguments | **test** `winget.rs::the_preview_matches_the_arguments_that_run` |
+| Package ids/sources are validated before use | **test** `arca-core/src/package.rs` id validation, `grouping.rs` grouping tests, `arca-storage/src/mappings.rs::rejects_oversized_or_control_character_text` |
+| WinGet mutations pin locale and interactivity | **test** `winget.rs::mutations_pin_the_output_locale`, `mutation_arguments` |
+
+## Identity and routing
+
+| Claim | Evidence |
+| --- | --- |
+| Names alone never merge offerings | **test** `grouping.rs::names_never_group_without_a_mapping`, `arca-app/src/catalog.rs::equal_names_from_distinct_packages_stay_separate` |
+| Overrides outrank bundled mappings, delivery order irrelevant | **test** `grouping.rs::an_override_on_a_later_ref_outranks_a_bundled_mapping`, `mappings.rs` conflict tests |
+| Canonical keys are unambiguous | **test** `grouping.rs::colon_containing_identifiers_do_not_collide` |
+| Operations never silently switch source or duplicate an install | **test** `arca-service/src/operation.rs` routing tests, `source_policy` precedence tests |
+| Update/uninstall use the observed owner | **host** Library shows WinGet-attributed installations with observed ownership; unknown ownership renders as unknown |
+
+## Consent
+
+| Claim | Evidence |
+| --- | --- |
+| Consent must cover the exact request | **test** `operation.rs::consent_must_cover_the_exact_request` |
+| The consent card names source, id, version, agreements and device changes | **host** card opened and canceled without running anything (WinGet, Store and Scoop all show the same card structure) |
+| Agreements are never accepted implicitly | **test** preview argument test; **host** preview shows the `--accept-*` flags it would add |
+
+## Cancellation, failure and recovery
+
+| Claim | Evidence |
+| --- | --- |
+| Provider cancellation settles as `Canceled`, not success | **test** `operation.rs::canceled_provider_calls_settle_as_canceled` |
+| Malformed provider output fails closed | **test** `winget_parse.rs` fixtures, `scoop.rs` parsing tests, `catalog_cache.rs::corrupt_json_is_reported` |
+| Missing manager or source failure is a normal, explained state | **test** `catalog.rs` broken-provider status paths; **host** status line reports `Scoop unavailable` with WinGet/Store still running |
+| Restart recovery keeps durable job records and never retries blindly | **test** `arca-runtime/src/audit.rs::records_append_and_read_back_in_order`, `a_missing_log_reads_as_empty`, `worker.rs` per-entry re-evaluation, `update_plan.rs` policy tests |
+| Only one maintenance pass mutates at a time | **test** `claim.rs::concurrent_contenders_produce_exactly_one_owner`, `a_stale_claim_is_taken_over_once`, `worker.rs::a_second_pass_while_claimed_reports_already_running` |
+| Cancellation during installer execution | **blocked**: WinGet cannot cancel an installer once it starts; the UI states this instead of faking progress |
+
+## Persistence
+
+| Claim | Evidence |
+| --- | --- |
+| Preferences, mappings and cache are versioned and readable forward | **test** `preferences.rs::version_one_preferences_still_load_with_factory_policy`, legacy `closed_window` codes, `mappings.rs::unsupported_version_is_rejected`, `catalog_cache.rs::newer_schema_is_rejected_and_file_is_preserved` |
+| Corrupt files are reported and left untouched | **test** `preferences.rs::corrupt_file_is_reported_and_left_intact`, `invalid_update_window_is_reported_as_corrupt` |
+| Writes are atomic and bounded | **test** `preferences.rs` save/load round-trip tests and `catalog_cache.rs` round-trip, plus `atomic::read_capped` size limits exercised by the corrupt/oversized cases |
+| User overrides survive a cache refresh | **test** `mappings.rs::round_trip_preserves_groups` (writes, reloads and resets overrides) |
+
+## Diagnostics and privacy
+
+| Claim | Evidence |
+| --- | --- |
+| Diagnostics redact user paths wherever they appear | **test** `report.rs::redaction_scans_embedded_paths_and_variants`, `redact_rewrites_all_path_like_fields` |
+| Reports and audit text are bounded | **test** `report.rs` caps tests; audit records store redacted provider messages |
+| No telemetry or upload | Code review: no network client in the app; diagnostics are copied to the clipboard on request only |
+
+## Sources and Windows configurations
+
+| Claim | Evidence |
+| --- | --- |
+| WinGet community search/details/inventory/update-check | **host** probes + fixtures (`SOURCES.md`) |
+| Microsoft Store search/details only | **host** probes; install/update/uninstall **blocked** by entitlement, account and region handling that is not implemented |
+| Scoop read-only plus one consented install | **live** `brotli` install through Arca; update/uninstall remain unsupported until verified in a disposable VM |
+| WinGet install/update/uninstall and elevation | **blocked**: requires an isolated environment; not run on this host |
+| Windows 11 x64 | **host** Windows 11 build 26300.10251, 175% scaling; ARM64 and other SKUs **blocked** (no hardware) |
+| High DPI, both languages, keyboard focus | **host** screenshots and UI Automation at 175%; zh-CN and en both exercised in the UI |
+
+## Blocked work
+
+1. WinGet mutation and elevation matrix, Scoop update/uninstall, Store eligibility/terms — need a disposable Windows VM with a reset strategy.
+2. Task Scheduler registration and closed-window updates — changing machine task state needs explicit authorization and a VM.
+3. MSIX install/remove of Arca itself — the package is unsigned; installing it bypasses Windows integrity warnings, which this project does not do.
+4. Signed distribution and release publishing — maintainer decision.
