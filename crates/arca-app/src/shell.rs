@@ -4011,9 +4011,11 @@ fn instance_visible(
     match filter {
         LibraryFilter::All => true,
         LibraryFilter::Updates => match updates {
+            // Compare the exact source-qualified identity: another provider may
+            // use the same native id for a different package.
             Updates::Ready(rows) => rows
                 .iter()
-                .any(|row| row.update.instance.package.id == instance.package.id),
+                .any(|row| UpdateTarget::of(&row.update.instance) == UpdateTarget::of(instance)),
             _ => false,
         },
         LibraryFilter::Excluded => policy.is_excluded(&UpdateTarget::of(instance)),
@@ -4103,6 +4105,46 @@ mod tests {
                 provider: ProviderKind::Winget,
             },
         }
+    }
+
+    fn update_row(instance: InstalledInstance) -> super::UpdateRow {
+        super::UpdateRow {
+            decision: arca_core::Decision::Skipped {
+                target: UpdateTarget::of(&instance),
+                reason: arca_core::SkipReason::UnknownOwnership,
+            },
+            update: arca_core::AvailableUpdate {
+                instance,
+                available_version: "2.48.0".to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_updates_filter_matches_the_exact_source_not_the_bare_id() {
+        let winget = instance(InstallScope::User);
+        let mut scoop = instance(InstallScope::User);
+        scoop.package = PackageRef::new(
+            ProviderKind::Scoop,
+            SourceId::new("main").unwrap(),
+            PackageId::new("Git.Git").unwrap(),
+        );
+        let updates = Updates::Ready(vec![update_row(winget.clone())]);
+        assert!(instance_visible(
+            &winget,
+            LibraryFilter::Updates,
+            &updates,
+            &UpdatePolicy::default()
+        ));
+        assert!(
+            !instance_visible(
+                &scoop,
+                LibraryFilter::Updates,
+                &updates,
+                &UpdatePolicy::default()
+            ),
+            "the same native id from another provider is a different package"
+        );
     }
 
     #[test]
