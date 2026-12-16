@@ -291,6 +291,8 @@ Goal: prove Arca is a unified store rather than a single-manager wrapper.
 
 **M2 Library filters (2026-12-16, host-verified).** The Library header offers All, With updates and Excluded with a `visible/total` count; opening Library also runs the read-only update check so the update filter is truthful. Host evidence: All showed `102 / 102`, With updates `51 / 102` after the real `winget upgrade` list, Excluding `7zip.7zip` persisted it in `preferences.json` and Excluded showed `1 / 102`, and Include restored an empty exclusion list. The duplicate-accessibility-node panic found while adding filters (row action ids reused when two instances shared a package) is fixed by indexing the visible rows.
 
+**M2 source filter (2026-12-16, host-verified).** Discover lists All sources, WinGet, Store and Scoop with a `visible/total` count and keeps the result order while filtering; a provider matches when any offering of the grouped app comes from it. Host evidence for `git`: 259/259, Scoop 54/259 with `main` buckets, Store 5/259, WinGet restores the community list.
+
 **Gate:** WinGet community, Scoop and Microsoft Store each meet their approved capability contract in authorized real Windows smoke tests; guided setup and unavailable-source recovery are verified. Mixed-source results display coherently without unsafe identity merges; operations route to exact sources; existing installs are not silently converted or duplicated. Cache/network failures do not destroy previously observed records. A required missing source blocks the formal release.
 
 ### M2A — Automatic update policy and execution

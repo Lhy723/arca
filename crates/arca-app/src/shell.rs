@@ -196,6 +196,10 @@ pub(crate) struct Shell {
     search: Entity<InputState>,
     _search_subscription: Subscription,
     catalog: Catalog,
+    /// Provider filter for the Discover list; `None` shows every source.
+    source_filter: Option<ProviderKind>,
+    /// Indices into the ready catalog that pass the provider filter.
+    visible: Vec<usize>,
     health: Health,
     detail: Detail,
     action: Action,
@@ -306,6 +310,8 @@ impl Shell {
             search,
             _search_subscription: subscription,
             catalog: Catalog::Idle,
+            source_filter: None,
+            visible: Vec::new(),
             health: Health::Probing,
             detail: Detail::Closed,
             action: Action::None,
@@ -408,6 +414,8 @@ impl Shell {
                             failures: outcome.failures,
                             cached_at: Some(cached.observed_at_unix),
                         };
+                        shell.refresh_visible();
+                        shell.item_sizes = catalog::item_sizes(shell.visible.len());
                     } else {
                         shell.catalog = Catalog::Failed {
                             query: outcome.query,
@@ -436,6 +444,8 @@ impl Shell {
                         failures: outcome.failures,
                         cached_at: None,
                     };
+                    shell.refresh_visible();
+                    shell.item_sizes = catalog::item_sizes(shell.visible.len());
                 }
                 cx.notify();
             });
@@ -468,6 +478,68 @@ impl Shell {
             self.load_tasks(cx);
         }
         cx.notify();
+    }
+
+    fn refresh_visible(&mut self) {
+        let Catalog::Ready { apps, .. } = &self.catalog else {
+            self.visible.clear();
+            return;
+        };
+        self.visible = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| {
+                self.source_filter.is_none_or(|provider| {
+                    app.refs()
+                        .iter()
+                        .any(|package| package.provider == provider)
+                })
+            })
+            .map(|(index, _)| index)
+            .collect();
+    }
+
+    fn set_source_filter(&mut self, filter: Option<ProviderKind>, cx: &mut Context<Self>) {
+        if self.source_filter == filter {
+            return;
+        }
+        self.source_filter = filter;
+        self.refresh_visible();
+        self.list_scroll
+            .scroll_to_item(0, gpui_kit::ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn source_filter_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
+        let filters = [
+            ("source-filter-all", "All sources", None),
+            ("source-filter-winget", "WinGet", Some(ProviderKind::Winget)),
+            (
+                "source-filter-msstore",
+                "Store",
+                Some(ProviderKind::MsStore),
+            ),
+            ("source-filter-scoop", "Scoop", Some(ProviderKind::Scoop)),
+        ];
+        h_flex()
+            .gap_1()
+            .children(filters.into_iter().map(|(id, label, filter)| {
+                let mut button = Button::new(id).small().label(self.t(label));
+                button = if self.source_filter == filter {
+                    button.primary()
+                } else {
+                    button.ghost()
+                };
+                button.on_click(cx.listener(
+                    move |this: &mut Shell,
+                          _: &ClickEvent,
+                          _: &mut Window,
+                          cx: &mut Context<Shell>| {
+                        this.set_source_filter(filter, cx);
+                    },
+                ))
+            }))
+            .into_any_element()
     }
 
     /// Stable key for a per-app source preference: the mapped canonical
@@ -1510,7 +1582,6 @@ impl Shell {
         self.generation += 1;
         self.detail = Detail::Closed;
         self.detail_generation += 1;
-        self.item_sizes = catalog::item_sizes(apps.len());
         self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.catalog = Catalog::Ready {
             query: collection.localized_title(self.language).to_owned(),
@@ -1518,6 +1589,8 @@ impl Shell {
             failures: Vec::new(),
             cached_at: None,
         };
+        self.refresh_visible();
+        self.item_sizes = catalog::item_sizes(self.visible.len());
         cx.notify();
     }
 
@@ -2944,37 +3017,75 @@ impl Shell {
 
         match &self.catalog {
             Catalog::Ready { apps, .. } if !apps.is_empty() => {
-                let item_sizes = self.item_sizes.clone();
-                v_virtual_list(
-                    cx.entity(),
-                    "catalog-list",
-                    item_sizes,
-                    |this: &mut Shell,
-                     range: Range<usize>,
-                     _: &mut Window,
-                     cx: &mut Context<Shell>| {
-                        let Catalog::Ready { apps, .. } = &this.catalog else {
-                            return Vec::new();
-                        };
-                        let theme = cx.theme().clone();
-                        let advanced = this.preferences.advanced();
-                        range
-                            .map(|index| {
-                                Shell::row_element(
-                                    &apps[index],
-                                    index,
-                                    advanced,
-                                    this.language,
-                                    &theme,
-                                    cx,
-                                )
-                                .into_any_element()
-                            })
-                            .collect::<Vec<AnyElement>>()
-                    },
-                )
-                .track_scroll(&self.list_scroll)
-                .into_any_element()
+                let header = h_flex()
+                    .w_full()
+                    .px(px(24.))
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.6))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} / {}", self.visible.len(), apps.len())),
+                    )
+                    .child(div().flex_1())
+                    .child(self.source_filter_buttons(cx));
+                if self.visible.is_empty() {
+                    return v_flex()
+                        .size_full()
+                        .child(header)
+                        .child(empty_pane(
+                            theme,
+                            self.t("No result comes from this source."),
+                        ))
+                        .into_any_element();
+                }
+                let item_sizes = catalog::item_sizes(self.visible.len());
+                v_flex()
+                    .size_full()
+                    .child(header)
+                    .child(
+                        v_virtual_list(
+                            cx.entity(),
+                            "catalog-list",
+                            item_sizes,
+                            |this: &mut Shell,
+                             range: Range<usize>,
+                             _: &mut Window,
+                             cx: &mut Context<Shell>| {
+                                let Catalog::Ready { apps, .. } = &this.catalog else {
+                                    return Vec::new();
+                                };
+                                let theme = cx.theme().clone();
+                                let advanced = this.preferences.advanced();
+                                let visible = this.visible.clone();
+                                range
+                                    .filter_map(|index| {
+                                        let original = *visible.get(index)?;
+                                        let app = apps.get(original)?;
+                                        Some(
+                                            Shell::row_element(
+                                                app,
+                                                original,
+                                                advanced,
+                                                this.language,
+                                                &theme,
+                                                cx,
+                                            )
+                                            .into_any_element(),
+                                        )
+                                    })
+                                    .collect::<Vec<AnyElement>>()
+                            },
+                        )
+                        .track_scroll(&self.list_scroll)
+                        .flex_1()
+                        .min_h_0(),
+                    )
+                    .into_any_element()
             }
             Catalog::Ready { query, .. } => {
                 empty_pane(theme, format!("No packages matched \"{query}\"."))
