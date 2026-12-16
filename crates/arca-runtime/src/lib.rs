@@ -1,0 +1,14 @@
+//! Unattended maintenance runtime: pass claiming, durable audit records, the
+//! policy planner and the headless pass shared by tray and scheduled modes.
+
+mod audit;
+mod claim;
+mod plan;
+mod worker;
+
+pub use audit::{AuditLog, AuditRecord};
+pub use claim::{ClaimError, PassClaim, STALE_AFTER_SECS, now_unix};
+pub use plan::{PlannedUpdate, plan};
+pub use worker::{
+    PassOutcome, PassPaths, PassReport, WorkerOptions, minute_of_day, run_pass, run_pass_at,
+};

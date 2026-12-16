@@ -290,6 +290,7 @@ version = "0.0.0"
 dependencies = [
  "arca-core",
  "arca-providers",
+ "arca-runtime",
  "arca-service",
  "arca-storage",
  "gpui-kit",
@@ -308,6 +309,19 @@ version = "0.0.0"
 dependencies = [
  "arca-core",
  "unicode-width",
+]
+
+[[package]]
+name = "arca-runtime"
+version = "0.0.0"
+dependencies = [
+ "arca-core",
+ "arca-providers",
+ "arca-service",
+ "arca-storage",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

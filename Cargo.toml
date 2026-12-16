@@ -4,6 +4,7 @@ members = [
     "crates/arca-app",
     "crates/arca-core",
     "crates/arca-providers",
+    "crates/arca-runtime",
     "crates/arca-service",
     "crates/arca-storage",
 ]

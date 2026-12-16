@@ -12,6 +12,7 @@ gpui-kit.workspace = true
 arca-core = { path = "../arca-core" }
 arca-providers = { path = "../arca-providers" }
 arca-service = { path = "../arca-service" }
+arca-runtime = { path = "../arca-runtime" }
 arca-storage = { path = "../arca-storage" }
 
 [lints]

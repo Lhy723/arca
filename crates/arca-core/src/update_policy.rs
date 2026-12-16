@@ -139,6 +139,13 @@ impl Decision {
     pub fn is_allowed(&self) -> bool {
         matches!(self, Self::Allowed { .. })
     }
+
+    pub fn skip_reason(&self) -> Option<SkipReason> {
+        match self {
+            Self::Allowed { .. } => None,
+            Self::Skipped { reason, .. } => Some(*reason),
+        }
+    }
 }
 
 /// Persisted, user-owned automatic-update policy.

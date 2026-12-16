@@ -1,0 +1,346 @@
+//! Headless maintenance pass shared by tray and scheduled modes.
+//!
+//! The pass re-reads preferences, checks observed updates, evaluates the policy
+//! immediately before each mutation and records every decision. It never waits
+//! for a prompt and never retries a mutation.
+
+use std::path::PathBuf;
+
+use arca_core::PackageProvider;
+use arca_core::{
+    Consent, InstalledInstance, JobState, OperationKind, OperationRequest, UpdateInteractions,
+    UpdatePolicy,
+};
+use arca_providers::{SystemCommandRunner, WingetProvider};
+use arca_service::OperationService;
+use arca_storage::{PreferenceStore, Preferences, StorageError};
+
+use crate::audit::{AuditLog, AuditRecord};
+use crate::claim::{self, PassClaim};
+use crate::plan::{self, PlannedUpdate};
+
+/// Options for one maintenance pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorkerOptions {
+    /// Decides and records everything but runs no provider mutation.
+    pub dry_run: bool,
+}
+
+/// Why a pass produced no work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PassOutcome {
+    /// Another process holds the pass claim.
+    AlreadyRunning,
+    /// Automatic installation is switched off in preferences.
+    Disabled,
+    /// The pass ran; every row was decided.
+    Ran(Vec<PlannedUpdate>),
+    /// The pass stopped on an infrastructure error.
+    Failed(String),
+}
+
+/// Result of one pass for logging and tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassReport {
+    pub outcome: PassOutcome,
+    pub executed: Vec<AuditRecord>,
+}
+
+/// Runs one maintenance pass with the host paths for preferences, lock and log.
+pub fn run_pass(options: WorkerOptions) -> PassReport {
+    let paths = match PassPaths::discover() {
+        Ok(paths) => paths,
+        Err(error) => return failed(error),
+    };
+    run_pass_at(options, &paths)
+}
+
+/// Pass entry point with explicit paths, so tests never touch the host profile.
+pub fn run_pass_at(options: WorkerOptions, paths: &PassPaths) -> PassReport {
+    let claim = match PassClaim::acquire(&paths.claim, claim::now_unix()) {
+        Ok(Some(claim)) => claim,
+        Ok(None) => {
+            return PassReport {
+                outcome: PassOutcome::AlreadyRunning,
+                executed: Vec::new(),
+            };
+        }
+        Err(error) => return failed(error),
+    };
+
+    let preferences = match load_preferences(&paths.preferences) {
+        Ok(preferences) => preferences,
+        Err(error) => {
+            let _ = claim.release();
+            return failed(error);
+        }
+    };
+    let policy = preferences.update_policy().clone();
+    if !policy.automatic_install() {
+        let _ = claim.release();
+        return PassReport {
+            outcome: PassOutcome::Disabled,
+            executed: Vec::new(),
+        };
+    }
+
+    let report = check_and_apply(options, &policy, &paths.audit, claim::now_unix());
+    let _ = claim.release();
+    report
+}
+
+fn check_and_apply(
+    options: WorkerOptions,
+    policy: &UpdatePolicy,
+    audit: &AuditLog,
+    now_unix: u64,
+) -> PassReport {
+    let provider = WingetProvider::new(SystemCommandRunner);
+    let service = OperationService::new(provider.clone());
+    let updates = match provider.updates() {
+        Ok(updates) => updates,
+        Err(error) => return failed(error),
+    };
+    let planned = plan::plan(&updates, policy, minute_of_day(), &quiet_interactions);
+    let mut executed = Vec::new();
+
+    for entry in &planned {
+        if !entry.is_allowed() {
+            executed.push(skip_record(entry, now_unix));
+            continue;
+        }
+        if options.dry_run {
+            executed.push(dry_run_record(entry, now_unix));
+            continue;
+        }
+        executed.push(apply_one(&service, entry, now_unix));
+    }
+
+    let report = PassReport {
+        outcome: PassOutcome::Ran(planned),
+        executed,
+    };
+    if let Err(error) = audit_entries(audit, &report.executed) {
+        return failed(error);
+    }
+    report
+}
+
+fn apply_one(
+    service: &OperationService<WingetProvider<SystemCommandRunner>>,
+    entry: &PlannedUpdate,
+    now_unix: u64,
+) -> AuditRecord {
+    let update = &entry.update;
+    let instance = &update.instance;
+    let package = &instance.package;
+    let request = OperationRequest {
+        kind: OperationKind::Update,
+        target: package.clone(),
+        version: Some(update.available_version.clone()),
+        scope: instance.scope,
+    };
+    let consent = Consent::grant(&request);
+    match service.execute(&request, &consent) {
+        Ok(outcome) => AuditRecord::for_package(
+            format!("update-{}-{now_unix}", package.id.as_str()),
+            Some(OperationKind::Update),
+            package,
+            Some(update.available_version.as_str()),
+            outcome.state,
+            outcome.message.as_deref(),
+        )
+        .at(now_unix),
+        Err(error) => AuditRecord::for_package(
+            format!("update-{}-{now_unix}", package.id.as_str()),
+            Some(OperationKind::Update),
+            package,
+            Some(update.available_version.as_str()),
+            JobState::Failed,
+            Some(&error.to_string()),
+        )
+        .at(now_unix),
+    }
+}
+
+fn skip_record(entry: &PlannedUpdate, now_unix: u64) -> AuditRecord {
+    let package = &entry.update.instance.package;
+    let message = entry.decision.skip_reason().map(|reason| reason.message());
+    AuditRecord::for_package(
+        format!("skip-{}-{now_unix}", package.id.as_str()),
+        None,
+        package,
+        Some(entry.update.available_version.as_str()),
+        JobState::Waiting,
+        message,
+    )
+    .at(now_unix)
+}
+
+fn dry_run_record(entry: &PlannedUpdate, now_unix: u64) -> AuditRecord {
+    let package = &entry.update.instance.package;
+    AuditRecord::for_package(
+        format!("dry-run-{}-{now_unix}", package.id.as_str()),
+        Some(OperationKind::Update),
+        package,
+        Some(entry.update.available_version.as_str()),
+        JobState::Queued,
+        Some("dry run: the provider was not asked to update"),
+    )
+    .at(now_unix)
+}
+
+fn audit_entries(audit: &AuditLog, records: &[AuditRecord]) -> Result<(), StorageError> {
+    for record in records {
+        audit.append(record)?;
+    }
+    Ok(())
+}
+
+fn load_preferences(path: &std::path::Path) -> Result<Preferences, StorageError> {
+    PreferenceStore::at(path.to_path_buf()).load()
+}
+
+fn quiet_interactions(_: &InstalledInstance) -> UpdateInteractions {
+    // A headless pass cannot ask anything, and a silent update is the only one
+    // it may run. Unknown interaction facts stay unknown rather than assumed.
+    UpdateInteractions::default()
+}
+
+fn failed(error: impl std::fmt::Display) -> PassReport {
+    PassReport {
+        outcome: PassOutcome::Failed(error.to_string()),
+        executed: Vec::new(),
+    }
+}
+
+/// Resolved host paths for one pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassPaths {
+    pub preferences: PathBuf,
+    pub claim: PathBuf,
+    pub audit: AuditLog,
+}
+
+impl PassPaths {
+    pub fn discover() -> Result<Self, StorageError> {
+        let local = local_app_data().ok_or_else(|| StorageError::Corrupt {
+            path: PathBuf::new(),
+            reason: "no local application data directory for the maintenance runtime".to_owned(),
+        })?;
+        Ok(Self::under(local))
+    }
+
+    pub fn under(local_app_data: PathBuf) -> Self {
+        let arca = local_app_data.join("Arca");
+        Self {
+            preferences: std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .map(|app_data| app_data.join("Arca").join("preferences.json"))
+                .unwrap_or_else(|| arca.join("preferences.json")),
+            claim: arca.join("locks").join("update-pass.lock"),
+            audit: AuditLog::at(arca.join("logs").join("operations.jsonl")),
+        }
+    }
+}
+
+fn local_app_data() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData/Local"))
+        })
+}
+
+/// Local minute of day used for window decisions.
+pub fn minute_of_day() -> u16 {
+    #[cfg(windows)]
+    {
+        let mut time = WinSystemTime::default();
+        // SAFETY: `GetLocalTime` writes exactly one `SYSTEMTIME` into the
+        // pointer we pass, which points at a live, correctly sized struct.
+        #[allow(unsafe_code)]
+        unsafe {
+            GetLocalTime(&raw mut time);
+        }
+        time.hour * 60 + time.minute
+    }
+    #[cfg(not(windows))]
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        ((now / 60) % (24 * 60)) as u16
+    }
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct WinSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLocalTime(time: *mut WinSystemTime);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let path =
+            std::env::temp_dir().join(format!("arca-pass-{label}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("temp dir");
+        path
+    }
+
+    #[test]
+    fn a_pass_without_preferences_is_disabled() {
+        let dir = temp_dir("disabled");
+        let paths = PassPaths {
+            preferences: dir.join("preferences.json"),
+            claim: dir.join("locks/update-pass.lock"),
+            audit: AuditLog::at(dir.join("logs/operations.jsonl")),
+        };
+        let report = run_pass_at(WorkerOptions::default(), &paths);
+        assert_eq!(report.outcome, PassOutcome::Disabled);
+        assert!(report.executed.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_second_pass_while_claimed_reports_already_running() {
+        let dir = temp_dir("claimed");
+        let paths = PassPaths {
+            preferences: dir.join("preferences.json"),
+            claim: dir.join("locks/update-pass.lock"),
+            audit: AuditLog::at(dir.join("logs/operations.jsonl")),
+        };
+        let held = PassClaim::acquire(&paths.claim, claim::now_unix())
+            .expect("acquire")
+            .expect("claim");
+        let report = run_pass_at(WorkerOptions::default(), &paths);
+        assert_eq!(report.outcome, PassOutcome::AlreadyRunning);
+        held.release().expect("release");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
