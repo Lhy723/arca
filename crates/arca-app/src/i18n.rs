@@ -197,6 +197,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "偏好设置未能加载；当前显示出厂优先级。"
             }
             "Preferences are read-only in this build." => "此版本中偏好设置只读。",
+            "The exact command and its agreement flags appear before anything runs." => {
+                "确切的命令及其协议参数会在执行前显示。"
+            }
             "Install App Installer from Microsoft Store (product 9NBLGGH4NNS1)." => {
                 "请从 Microsoft Store 安装应用安装程序（产品 ID 9NBLGGH4NNS1）。"
             }

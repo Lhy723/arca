@@ -365,6 +365,9 @@ pub(crate) struct Shell {
     _appearance_observer: Option<Subscription>,
     /// What happens after the last window closes.
     closed_window: ClosedWindowMode,
+    /// Set when a query was submitted and the results list should take the
+    /// keys as soon as it exists; the list only appears after the search lands.
+    focus_results: bool,
     /// Notification-area icon, present only while tray mode is selected.
     tray: Option<Tray>,
     /// Arca's own Task Scheduler task, as last read from this account.
@@ -450,6 +453,10 @@ impl Shell {
              event: &InputEvent,
              cx: &mut Context<Shell>| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
+                    // The results header tells the reader that arrows select
+                    // and Enter opens; that only holds once the list has the
+                    // keys, and the list appears only when the search lands.
+                    this.focus_results = true;
                     this.search_now(cx);
                     return;
                 }
@@ -476,6 +483,7 @@ impl Shell {
             source_filter: None,
             visible: Vec::new(),
             selected: None,
+            focus_results: false,
             list_focus: cx.focus_handle(),
             health: Health::Probing,
             detail: Detail::Closed,
@@ -3516,29 +3524,59 @@ impl Shell {
                                     )),
                             )
                             .child(
-                                Button::new("start-update")
-                                    .primary()
-                                    .label(self.t("Update…"))
-                                    .on_click(cx.listener(
-                                        |this: &mut Shell,
-                                         _: &ClickEvent,
-                                         _: &mut Window,
-                                         cx: &mut Context<Shell>| {
-                                            this.start_update(cx);
-                                        },
-                                    )),
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("start-update")
+                                            .primary()
+                                            .label(self.t("Update…"))
+                                            .on_click(cx.listener(
+                                                |this: &mut Shell,
+                                                 _: &ClickEvent,
+                                                 _: &mut Window,
+                                                 cx: &mut Context<Shell>| {
+                                                    this.start_update(cx);
+                                                },
+                                            )),
+                                    )
+                                    .child({
+                                        let package = details.package.clone();
+                                        if uninstall_available(package.provider) {
+                                            let version = Some(installed.installed_version.clone());
+                                            let scope = installed.scope;
+                                            let offered = version.clone();
+                                            Button::new("detail-uninstall")
+                                                .ghost()
+                                                .label(self.t("Uninstall…"))
+                                                .on_click(cx.listener(
+                                                    move |this: &mut Shell,
+                                                          _: &ClickEvent,
+                                                          _: &mut Window,
+                                                          cx: &mut Context<Shell>| {
+                                                        this.start_operation(
+                                                            OperationKind::Uninstall,
+                                                            &package,
+                                                            version.clone(),
+                                                            scope,
+                                                            offered.clone(),
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                                .into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        }
+                                    }),
                             )
+                            // The pane already names the source and the package;
+                            // repeating them as "winget" was wrong for non-WinGet
+                            // offerings and stale for anything but winget.
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(i18n::fill(
-                                        self.t("Runs winget upgrade for {id} in {source}. You will see the exact command and its agreement flags first."),
-                                        &[
-                                            ("id", details.package.id.as_str()),
-                                            ("source", details.package.source.as_str()),
-                                        ],
-                                    )),
+                                    .child(self.t("The exact command and its agreement flags appear before anything runs.")),
                             )
                             .into_any_element()
                     }
@@ -3574,13 +3612,7 @@ impl Shell {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(i18n::fill(
-                                    self.t("Runs winget install for {id} in {source}. You will see the exact command and its agreement flags first."),
-                                    &[
-                                        ("id", details.package.id.as_str()),
-                                        ("source", details.package.source.as_str()),
-                                    ],
-                                )),
+                                .child(self.t("The exact command and its agreement flags appear before anything runs.")),
                         )
                         .into_any_element(),
                     DetailOffer::ReadOnly => div()
@@ -4804,7 +4836,13 @@ fn empty_pane(theme: &Theme, message: impl Into<gpui_kit::SharedString>) -> AnyE
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_results
+            && matches!(&self.catalog, Catalog::Ready { apps, .. } if !apps.is_empty())
+        {
+            self.focus_results = false;
+            window.focus(&self.list_focus, cx);
+        }
         let theme = cx.theme().clone();
         let sidebar = self.render_sidebar(&theme, cx);
         let header = self.render_header(&theme, cx);
