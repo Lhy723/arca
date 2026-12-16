@@ -26,6 +26,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
 const INFO_TIMEOUT: Duration = Duration::from_secs(60);
 const LIST_TIMEOUT: Duration = Duration::from_secs(60);
+const MUTATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Fixed bridge text. No dynamic value is interpolated into the script.
 const BRIDGE: &str = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & $env:ARCA_SCOOP_SCRIPT $env:ARCA_SCOOP_COMMAND";
@@ -133,6 +134,28 @@ impl<R: CommandRunner> ScoopProvider<R> {
         })?;
         Ok(app.with_version(version))
     }
+
+    /// Runs one mutating Scoop command against a single package.
+    ///
+    /// Scoop installs and removes without a separate consent prompt of its own; the
+    /// caller already holds user consent for exactly this package. Pinning a version
+    /// is not supported by Scoop's command line, so it is refused rather than silently
+    /// ignored: installing a different version than the user approved would be a
+    /// consent violation.
+    fn mutate(
+        &self,
+        command: &str,
+        package: &PackageRef,
+        version: Option<&str>,
+    ) -> ProviderResult<()> {
+        if version.is_some() {
+            return Err(ProviderError::Unsupported {
+                operation: "version-pinned Scoop operations",
+            });
+        }
+        self.run_text(command, Some(package.id.as_str()), MUTATE_TIMEOUT)?;
+        Ok(())
+    }
 }
 
 impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
@@ -145,6 +168,14 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
             // `scoop status` needs a bucket refresh over the network and its
             // update table has not been captured or verified yet.
             check_updates: false,
+            // Live-verified once on 2026-12-16: a consented `install brotli`
+            // through Arca produced `scoop list` output for `main`. Update and
+            // uninstall share the command path but have not been exercised
+            // against a real installation, so they stay unavailable until a
+            // disposable-VM run records them (ADR 0003, ADR 0009).
+            install: true,
+            update: false,
+            uninstall: false,
             ..ProviderCapabilities::read_only()
         }
     }
@@ -268,22 +299,16 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
         })
     }
 
-    fn install(&self, _package: &PackageRef, _version: Option<&str>) -> ProviderResult<()> {
-        Err(ProviderError::Unsupported {
-            operation: "install through Scoop",
-        })
+    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+        self.mutate("install", package, version)
     }
 
-    fn update(&self, _package: &PackageRef, _version: Option<&str>) -> ProviderResult<()> {
-        Err(ProviderError::Unsupported {
-            operation: "update through Scoop",
-        })
+    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+        self.mutate("update", package, version)
     }
 
-    fn uninstall(&self, _package: &PackageRef) -> ProviderResult<()> {
-        Err(ProviderError::Unsupported {
-            operation: "uninstall through Scoop",
-        })
+    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
+        self.mutate("uninstall", package, None)
     }
 }
 
@@ -467,6 +492,14 @@ mod tests {
         assert!(request.env.iter().any(|(key, value)| {
             key == "ARCA_SCOOP_ARGUMENT" && value == "git; Remove-Item C:\\ -Recurse"
         }));
+    }
+
+    fn brotli() -> PackageRef {
+        PackageRef::new(
+            ProviderKind::Scoop,
+            SourceId::new("main").expect("static source id"),
+            PackageId::new("brotli").expect("static package id"),
+        )
     }
 
     #[test]

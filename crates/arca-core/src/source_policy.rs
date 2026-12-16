@@ -19,8 +19,18 @@ impl SourceKey {
         Self { provider, source }
     }
 
+    /// The offering family a package belongs to.
+    ///
+    /// Scoop exposes one bucket per package, but its trust and priority are
+    /// configured per manager, so every Scoop bucket maps to the single
+    /// `scoop` family. Keeping the bucket in the package identity still lets
+    /// diagnostics name the exact bucket.
     pub fn of(package: &PackageRef) -> Self {
-        Self::new(package.provider, package.source.clone())
+        let source = match package.provider {
+            ProviderKind::Scoop => SourceId::new("scoop").expect("static scoop family id"),
+            _ => package.source.clone(),
+        };
+        Self::new(package.provider, source)
     }
 
     pub fn provider(&self) -> ProviderKind {
@@ -32,7 +42,11 @@ impl SourceKey {
     }
 
     fn matches(&self, package: &PackageRef) -> bool {
-        package.provider == self.provider && package.source == self.source
+        // The manager-level family (`scoop`) and one explicit bucket (`main`)
+        // are both valid keys: priority is configured per manager, while a
+        // per-app override may deliberately name one bucket.
+        *self == Self::of(package)
+            || (package.provider == self.provider && package.source == self.source)
     }
 }
 

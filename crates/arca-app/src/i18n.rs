@@ -298,6 +298,15 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Source {source} · {offer}" => "来源 {source} · {offer}",
             "offers {version}" => "提供 {version}",
             "version not reported" => "版本未报告",
+            "Runs scoop install for {id} from the {bucket} bucket. You will see the exact command first." => {
+                "将通过 scoop 从 {bucket} bucket 安装 {id}。你会先看到确切的命令。"
+            }
+            "Arca will run scoop to change this package on the device. Scoop's own checks still apply." => {
+                "Arca 将运行 scoop 来更改此包；Scoop 自身的校验仍然有效。"
+            }
+            "The exact manager command could not be built for this request." => {
+                "无法为此请求构建确切的包管理器命令。"
+            }
             "Runs winget install for {id} in {source}. You will see the exact command and agreements first." => {
                 "将在 {source} 中运行 winget install {id}。你会先看到确切命令与协议。"
             }

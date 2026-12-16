@@ -30,3 +30,12 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
+
+# Debug builds run GPUI's generic element tree unoptimized, where a single
+# deeply nested element chain can exhaust the 1 MiB main-thread stack. A light
+# optimization level keeps frames small enough to run the real shell.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
