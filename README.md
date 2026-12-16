@@ -28,6 +28,8 @@ cargo test --workspace --locked
 
 `cargo build --release -p arca-app` produces `target/release/arca-app.exe` (28.6 MB on the verified host, optimized, not compressed or packaged) and renders the same shell as the debug build.
 
+`cargo run -p xtask -- notices` regenerates `docs/third-party-notices.md` (the transitive dependency inventory with declared license expressions); `--check` fails when it is stale, and CI runs it. The inventory is not a license-text bundle: texts and notices must be collected before distributing binaries.
+
 `arca-worker --dry-run` evaluates the automatic-update policy against `winget upgrade` and appends durable audit records without asking the provider to mutate anything.
 
 CI (`.github/workflows/ci.yml`) runs the four checks on `windows-latest` with Rust 1.100.1. The workflow file is committed but has not been observed running on GitHub Actions.
@@ -65,6 +67,8 @@ Automatic installation is off by default, uses a 03:00–05:00 window, and skips
 - CI has not been observed running remotely.
 
 ## Layout
+
+`crates/xtask` holds repository maintenance commands.
 
 ```
 crates/arca-app/        GPUI desktop app and arca-worker entry point

@@ -44,3 +44,6 @@ jobs:
 
       - name: Build release app
         run: cargo build --release -p arca-app --locked
+
+      - name: Check dependency inventory
+        run: cargo run -p xtask --locked -- notices --check

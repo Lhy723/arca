@@ -7,6 +7,7 @@ members = [
     "crates/arca-runtime",
     "crates/arca-service",
     "crates/arca-storage",
+    "crates/xtask",
 ]
 
 [workspace.package]
