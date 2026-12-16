@@ -34,6 +34,16 @@ fn window_options(cx: &App) -> WindowOptions {
 }
 
 fn main() {
+    // The scheduled Task Scheduler action starts this binary with
+    // `--update-worker`: run the headless pass and never open a window.
+    if std::env::args().skip(1).any(|arg| arg == "--update-worker") {
+        let report = arca_runtime::run_pass(arca_runtime::WorkerOptions::default());
+        let code = match report.outcome {
+            arca_runtime::PassOutcome::Failed(_) => 1,
+            _ => 0,
+        };
+        std::process::exit(code);
+    }
     let started = std::time::Instant::now();
     application().with_assets(assets::AppAssets).run(move |cx| {
         init(cx);
