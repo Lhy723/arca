@@ -26,3 +26,6 @@ windows = { version = "0.61.3", features = [
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { workspace = true }
