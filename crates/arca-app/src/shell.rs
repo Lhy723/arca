@@ -1708,9 +1708,8 @@ impl Shell {
         let footer = v_flex().w_full().gap_3().when(!self.collapsed, |footer| {
             footer
                 .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
+                    v_flex()
+                        .gap_1()
                         .child(
                             div()
                                 .text_xs()
@@ -1769,7 +1768,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(self.t("WinGet installs · others read-only")),
+                        .child(self.t("WinGet and Scoop change software. Store is read-only.")),
                 )
         });
 

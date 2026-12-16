@@ -182,7 +182,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "WinGet does not report reliable progress here; the result is reconciled against installed state when it finishes." => {
                 "WinGet 在此无法报告可靠进度；完成后会依据已安装状态进行核对。"
             }
-            "WinGet installs · others read-only" => "WinGet 可安装 · 其他来源只读",
+            "WinGet and Scoop change software. Store is read-only." => {
+                "WinGet 与 Scoop 可更改软件。商店只读。"
+            }
             "Search WinGet, Store and Scoop…" => "搜索 WinGet、应用商店与 Scoop…",
             "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed." => {
                 "搜索 WinGet 社区、Microsoft Store 与 Scoop。结果仅为只读观察，不会安装任何内容。"
