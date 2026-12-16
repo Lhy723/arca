@@ -12,6 +12,7 @@ mod package;
 mod provider;
 pub mod report;
 mod source_policy;
+pub mod update_plan;
 mod update_policy;
 mod window_mode;
 
@@ -32,6 +33,7 @@ pub use provider::{
 };
 pub use report::{DiagnosticsReport, JobReport, SourceReport};
 pub use source_policy::{ChoiceReason, Selection, SourceKey, select};
+pub use update_plan::{CandidateOutcome, UpdateCandidate, UpdatePlan, interactive_required, plan};
 pub use update_policy::{
     Decision, MaintenanceWindow, SkipReason, UpdateInteractions, UpdatePolicy, UpdateTarget,
 };
