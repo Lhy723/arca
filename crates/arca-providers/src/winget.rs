@@ -1,0 +1,771 @@
+//! WinGet community source adapter over the `winget` CLI.
+//!
+//! Only documented, non-interactive invocations are used. Output is treated as
+//! untrusted text: arguments are passed as an argument vector, and parsing is
+//! strict enough to fail loudly instead of inventing data.
+
+use std::time::Duration;
+
+use unicode_width::UnicodeWidthChar;
+
+use arca_core::{
+    CatalogApp, CatalogDetails, InstallScope, InstalledInstance, Ownership, PackageId,
+    PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth, ProviderKind,
+    ProviderResult, SourceId,
+};
+
+use crate::runner::{CommandOutput, CommandRequest, CommandRunner};
+
+/// Exit code WinGet returns when a query matches nothing.
+const NO_MATCH_CODE: i32 = -1_978_335_212;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+const INVENTORY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A source reported by `winget source list`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WingetSource {
+    pub name: String,
+    pub argument: String,
+    pub explicit: bool,
+}
+
+/// Read-only WinGet adapter.
+#[derive(Clone, Debug)]
+pub struct WingetProvider<R> {
+    runner: R,
+    source: SourceId,
+    program: String,
+}
+
+impl<R: CommandRunner> WingetProvider<R> {
+    /// Uses the `winget` community source shipped with App Installer.
+    pub fn new(runner: R) -> Self {
+        Self {
+            runner,
+            source: community_source(),
+            program: "winget".to_owned(),
+        }
+    }
+
+    /// Targets another WinGet source name, such as `msstore`.
+    pub fn with_source(runner: R, source: SourceId) -> Self {
+        Self {
+            runner,
+            source,
+            program: "winget".to_owned(),
+        }
+    }
+
+    pub fn source(&self) -> &SourceId {
+        &self.source
+    }
+
+    /// Reports installed sources and their arguments.
+    pub fn sources(&self) -> ProviderResult<Vec<WingetSource>> {
+        let request = self.request(
+            &["source", "list"],
+            &["--disable-interactivity", "--output-locale", "en-US"],
+            PROBE_TIMEOUT,
+        );
+        let output = self.run(&request)?;
+        require_success(&output)?;
+        let rows = parse_table(&output.stdout, &["Name", "Argument", "Explicit"])?;
+        rows.into_iter()
+            .map(|row| {
+                let explicit = match row.get(2).copied().unwrap_or_default() {
+                    "true" => true,
+                    "false" => false,
+                    other => {
+                        return Err(ProviderError::InvalidOutput {
+                            reason: format!("unknown explicit flag: {other}"),
+                        });
+                    }
+                };
+                Ok(WingetSource {
+                    name: required_cell(&row, 0)?,
+                    argument: required_cell(&row, 1)?,
+                    explicit,
+                })
+            })
+            .collect()
+    }
+
+    fn request(
+        &self,
+        command: &[&'static str],
+        options: &[&'static str],
+        timeout: Duration,
+    ) -> CommandRequest {
+        CommandRequest::new(&self.program)
+            .args(command.iter().copied())
+            .args(options.iter().copied())
+            .with_timeout(timeout)
+    }
+
+    fn run(&self, request: &CommandRequest) -> ProviderResult<CommandOutput> {
+        self.runner.run(request)
+    }
+
+    fn source_request(&self, subcommand: &'static str, timeout: Duration) -> CommandRequest {
+        CommandRequest::new(&self.program)
+            .args([subcommand, "--source", self.source.as_str()])
+            .args(["--disable-interactivity", "--output-locale", "en-US"])
+            .with_timeout(timeout)
+    }
+}
+
+impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Winget
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities::read_only()
+    }
+
+    fn health(&self) -> ProviderResult<ProviderHealth> {
+        let request = self.request(&["--version"], &[], PROBE_TIMEOUT);
+        let output = match self.run(&request) {
+            Ok(output) => output,
+            Err(ProviderError::Unavailable { .. }) => return Ok(missing_guidance()),
+            Err(error) => return Err(error),
+        };
+        if output.code != Some(0) {
+            return Ok(ProviderHealth::Broken {
+                reason: first_reported_line(&output),
+            });
+        }
+        match parse_version(&output.stdout) {
+            Some(version) => Ok(ProviderHealth::Ready {
+                version: Some(version),
+            }),
+            None => Ok(ProviderHealth::Broken {
+                reason: "winget did not report a version".to_owned(),
+            }),
+        }
+    }
+
+    fn search(&self, query: &str, limit: usize) -> ProviderResult<Vec<CatalogApp>> {
+        if query.trim().is_empty() {
+            return Err(ProviderError::InvalidOutput {
+                reason: "search query must not be empty".to_owned(),
+            });
+        }
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let request = self
+            .source_request("search", QUERY_TIMEOUT)
+            .arg("--query")
+            .arg(query);
+        let output = self.run(&request)?;
+        if is_no_match(&output) {
+            return Ok(Vec::new());
+        }
+        require_success(&output)?;
+
+        let rows = parse_table(&output.stdout, &["Name", "Id", "Version"])?;
+        rows.into_iter()
+            .take(limit)
+            .map(|row| self.app_from_row(&row))
+            .collect()
+    }
+
+    fn details(&self, package: &PackageRef) -> ProviderResult<CatalogDetails> {
+        if package.provider != ProviderKind::Winget {
+            return Err(ProviderError::Unsupported {
+                operation: "details for a non-Winget package",
+            });
+        }
+        let request = self
+            .source_request("show", QUERY_TIMEOUT)
+            .arg("--id")
+            .arg(package.id.as_str())
+            .arg("--exact");
+        let output = self.run(&request)?;
+        if is_no_match(&output) {
+            return Err(ProviderError::NotFound);
+        }
+        require_success(&output)?;
+        parse_details(&output.stdout, package)
+    }
+
+    fn installed(&self) -> ProviderResult<Vec<InstalledInstance>> {
+        let request = self.request(
+            &["list"],
+            &["--disable-interactivity", "--output-locale", "en-US"],
+            INVENTORY_TIMEOUT,
+        );
+        let output = self.run(&request)?;
+        if output.code == Some(0) && output.stdout.contains("No installed package found") {
+            return Ok(Vec::new());
+        }
+        require_success(&output)?;
+
+        let rows = parse_table(
+            &output.stdout,
+            &["Name", "Id", "Version", "Available", "Source"],
+        )?;
+        let mut instances = Vec::new();
+        for row in rows {
+            // Rows without a source are ARP entries whose owner is unknown;
+            // this adapter only claims installations it can attribute.
+            if row.get(4).copied().unwrap_or_default() != self.source.as_str() {
+                continue;
+            }
+            let id = PackageId::new(required_cell(&row, 1)?).map_err(|error| {
+                ProviderError::InvalidOutput {
+                    reason: format!("invalid package id: {error}"),
+                }
+            })?;
+            instances.push(InstalledInstance {
+                package: PackageRef::new(ProviderKind::Winget, self.source.clone(), id),
+                installed_version: required_cell(&row, 2)?,
+                scope: InstallScope::Unknown,
+                ownership: Ownership::Observed {
+                    provider: ProviderKind::Winget,
+                },
+            });
+        }
+        Ok(instances)
+    }
+}
+
+impl<R: CommandRunner> WingetProvider<R> {
+    fn app_from_row(&self, row: &[&str]) -> ProviderResult<CatalogApp> {
+        let name = required_cell(row, 0)?;
+        let id = required_cell(row, 1)?;
+        if id.ends_with('…') {
+            return Err(ProviderError::InvalidOutput {
+                reason: "winget truncated a package id; the row cannot be used".to_owned(),
+            });
+        }
+        let version = row.get(2).copied().unwrap_or_default();
+        let package = PackageRef::new(
+            ProviderKind::Winget,
+            self.source.clone(),
+            PackageId::new(id).map_err(|error| ProviderError::InvalidOutput {
+                reason: format!("invalid package id: {error}"),
+            })?,
+        );
+        let mut app =
+            CatalogApp::new(name, vec![package]).map_err(|error| ProviderError::InvalidOutput {
+                reason: format!("invalid catalog app: {error}"),
+            })?;
+        if !version.is_empty() {
+            app = app.with_version(version);
+        }
+        Ok(app)
+    }
+}
+
+/// The community source name shipped with WinGet; the literal is valid by construction.
+fn community_source() -> SourceId {
+    SourceId::new("winget").expect("static source id is non-empty without whitespace")
+}
+
+fn missing_guidance() -> ProviderHealth {
+    ProviderHealth::Missing {
+        guidance: "App Installer (winget) was not found on PATH. Install or repair Microsoft \
+                   App Installer from its official Store listing, then probe again."
+            .to_owned(),
+    }
+}
+
+fn parse_version(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.trim_start_matches(['v', 'V']).to_owned())
+}
+
+fn is_no_match(output: &CommandOutput) -> bool {
+    output.code == Some(NO_MATCH_CODE)
+        || output
+            .stdout
+            .contains("No package found matching input criteria.")
+}
+
+fn require_success(output: &CommandOutput) -> ProviderResult<()> {
+    if output.code == Some(0) {
+        return Ok(());
+    }
+    Err(ProviderError::Unavailable {
+        reason: format!(
+            "winget exited with {:?}: {}",
+            output.code,
+            first_reported_line(output)
+        ),
+    })
+}
+
+fn first_reported_line(output: &CommandOutput) -> String {
+    output
+        .stderr
+        .lines()
+        .chain(output.stdout.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("no diagnostic output")
+        .to_owned()
+}
+
+fn required_cell(row: &[&str], index: usize) -> ProviderResult<String> {
+    match row.get(index).map(|cell| cell.trim()) {
+        Some(cell) if !cell.is_empty() => Ok(cell.to_owned()),
+        _ => Err(ProviderError::InvalidOutput {
+            reason: format!("table row is missing column {index}"),
+        }),
+    }
+}
+
+fn parse_details(text: &str, package: &PackageRef) -> ProviderResult<CatalogDetails> {
+    let mut lines = text.lines().map(|line| line.trim_end_matches('\r'));
+    let header = lines
+        .by_ref()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .ok_or_else(|| ProviderError::InvalidOutput {
+            reason: "empty details output".to_owned(),
+        })?;
+    let (name, found_id) = parse_found_line(header)?;
+    if found_id != package.id.as_str() {
+        return Err(ProviderError::InvalidOutput {
+            reason: format!(
+                "details describe {found_id}, not the requested {}",
+                package.id
+            ),
+        });
+    }
+
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(continuation) = line.strip_prefix("  ") {
+            let (_, value) = fields
+                .last_mut()
+                .ok_or_else(|| ProviderError::InvalidOutput {
+                    reason: format!("continuation without a field: {line}"),
+                })?;
+            value.push('\n');
+            value.push_str(continuation.trim_end());
+            continue;
+        }
+        let (key, value) = line
+            .split_once(':')
+            .ok_or_else(|| ProviderError::InvalidOutput {
+                reason: format!("unexpected details line: {line}"),
+            })?;
+        fields.push((key.trim().to_owned(), value.trim().to_owned()));
+    }
+
+    let version = field(&fields, "Version").map(str::to_owned);
+    let installer_sha256 = text.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("Installer SHA256:")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    });
+
+    Ok(CatalogDetails {
+        package: package.clone(),
+        name,
+        version,
+        publisher: field(&fields, "Publisher").map(str::to_owned),
+        description: field(&fields, "Description").map(str::to_owned),
+        homepage: field(&fields, "Homepage").map(str::to_owned),
+        license: field(&fields, "License").map(str::to_owned),
+        installer_sha256,
+    })
+}
+
+fn parse_found_line(line: &str) -> ProviderResult<(String, String)> {
+    let rest = line
+        .strip_prefix("Found ")
+        .ok_or_else(|| ProviderError::InvalidOutput {
+            reason: format!("details do not start with a Found line: {line}"),
+        })?;
+    let (name, bracketed) = rest
+        .rsplit_once(" [")
+        .ok_or_else(|| ProviderError::InvalidOutput {
+            reason: format!("details header has no bracketed id: {line}"),
+        })?;
+    let id = bracketed
+        .strip_suffix(']')
+        .ok_or_else(|| ProviderError::InvalidOutput {
+            reason: format!("details header has no closing bracket: {line}"),
+        })?;
+    if name.trim().is_empty() || id.trim().is_empty() {
+        return Err(ProviderError::InvalidOutput {
+            reason: format!("details header is incomplete: {line}"),
+        });
+    }
+    Ok((name.trim().to_owned(), id.trim().to_owned()))
+}
+
+fn field<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+}
+
+/// Parses a fixed-width WinGet table by locating the header columns.
+///
+/// WinGet pads cells by terminal display width, so boundaries are computed in
+/// display columns and mapped back to character boundaries. CJK names stay
+/// aligned and no character is split.
+fn parse_table<'a>(text: &'a str, expected: &[&str]) -> ProviderResult<Vec<Vec<&'a str>>> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+
+    let (header_index, columns) =
+        find_header(&lines, expected).ok_or_else(|| ProviderError::InvalidOutput {
+            reason: format!("no {:?} table header found", expected),
+        })?;
+
+    let mut rows = Vec::new();
+    for line in &lines[header_index + 1..] {
+        if line.trim().is_empty() || line.trim_start().starts_with('-') {
+            continue;
+        }
+        let mut cells = Vec::with_capacity(columns.len());
+        for (start, end) in &columns {
+            let end = end.unwrap_or_else(|| display_width(line));
+            cells.push(slice_columns(line, *start, end).trim());
+        }
+        if cells.iter().any(|cell| !cell.is_empty()) {
+            rows.push(cells);
+        }
+    }
+    Ok(rows)
+}
+
+type CellSpan = (usize, Option<usize>);
+
+fn find_header(lines: &[&str], expected: &[&str]) -> Option<(usize, Vec<CellSpan>)> {
+    lines.iter().enumerate().find_map(|(index, line)| {
+        let tokens = token_positions(line);
+        let mut cursor = 0;
+        let mut spans = Vec::with_capacity(expected.len());
+        for label in expected {
+            let position = tokens[cursor..]
+                .iter()
+                .position(|(_, token)| token == label)?;
+            let token_index = cursor + position;
+            let start = display_width(&line[..tokens[token_index].0]);
+            // A cell ends where the *next header column* starts, so an extra
+            // column (Match, Source) never bleeds into the last requested cell.
+            // With no following header, the cell runs to the end of each row.
+            let end = tokens
+                .get(token_index + 1)
+                .map(|(next, _)| display_width(&line[..*next]));
+            spans.push((start, end));
+            cursor = token_index + 1;
+        }
+        Some((index, spans))
+    })
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|character| UnicodeWidthChar::width(character).unwrap_or(0))
+        .sum()
+}
+
+/// Returns the text occupying display columns `start..end`.
+fn slice_columns(line: &str, start: usize, end: usize) -> &str {
+    let mut column = 0;
+    let mut begin = None;
+    for (index, character) in line.char_indices() {
+        if begin.is_none() && column >= start {
+            begin = Some(index);
+        }
+        if column >= end {
+            return &line[begin.unwrap_or(index)..index];
+        }
+        column += UnicodeWidthChar::width(character).unwrap_or(0);
+    }
+    match begin {
+        Some(begin) => &line[begin..],
+        None => "",
+    }
+}
+
+fn token_positions(line: &str) -> Vec<(usize, &str)> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    for (index, character) in line.char_indices() {
+        if character.is_whitespace() {
+            if let Some(begin) = start.take() {
+                tokens.push((begin, &line[begin..index]));
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(begin) = start {
+        tokens.push((begin, &line[begin..]));
+    }
+    tokens
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct FakeRunner {
+        result: ProviderResult<CommandOutput>,
+    }
+
+    impl FakeRunner {
+        fn ok(text: &str, code: Option<i32>) -> Self {
+            Self {
+                result: Ok(CommandOutput {
+                    code,
+                    stdout: text.to_owned(),
+                    stderr: String::new(),
+                }),
+            }
+        }
+
+        fn failing(error: ProviderError) -> Self {
+            Self { result: Err(error) }
+        }
+    }
+
+    impl CommandRunner for FakeRunner {
+        fn run(&self, _request: &CommandRequest) -> ProviderResult<CommandOutput> {
+            self.result.clone()
+        }
+    }
+
+    #[derive(Debug)]
+    struct ExplodingRunner;
+
+    impl CommandRunner for ExplodingRunner {
+        fn run(&self, _request: &CommandRequest) -> ProviderResult<CommandOutput> {
+            panic!("the zero-limit search must not execute winget");
+        }
+    }
+
+    fn provider(runner: FakeRunner) -> WingetProvider<FakeRunner> {
+        WingetProvider::new(runner)
+    }
+
+    fn fixture(name: &str) -> &'static str {
+        match name {
+            "version" => include_str!("../tests/fixtures/winget/version.txt"),
+            "source-list" => include_str!("../tests/fixtures/winget/source-list.txt"),
+            "search-git-exact" => include_str!("../tests/fixtures/winget/search-git-exact.txt"),
+            "search-none" => include_str!("../tests/fixtures/winget/search-none.txt"),
+            "show-git" => include_str!("../tests/fixtures/winget/show-git.txt"),
+            "list-git" => include_str!("../tests/fixtures/winget/list-git.txt"),
+            "list-git-exact" => include_str!("../tests/fixtures/winget/list-git-exact.txt"),
+            other => panic!("unknown fixture {other}"),
+        }
+    }
+
+    fn git_ref() -> PackageRef {
+        PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget").unwrap(),
+            PackageId::new("Git.Git").unwrap(),
+        )
+    }
+
+    #[test]
+    fn health_reports_the_cli_version() {
+        let provider = provider(FakeRunner::ok(fixture("version"), Some(0)));
+        assert_eq!(
+            provider.health().unwrap(),
+            ProviderHealth::Ready {
+                version: Some("1.30.320".to_owned())
+            }
+        );
+    }
+
+    #[test]
+    fn missing_cli_is_a_health_state_not_an_error() {
+        let provider = provider(FakeRunner::failing(ProviderError::Unavailable {
+            reason: "winget was not found on PATH".to_owned(),
+        }));
+        assert!(matches!(
+            provider.health().unwrap(),
+            ProviderHealth::Missing { .. }
+        ));
+    }
+
+    #[test]
+    fn sources_are_parsed_with_explicit_flags() {
+        let provider = provider(FakeRunner::ok(fixture("source-list"), Some(0)));
+        let sources = provider.sources().unwrap();
+        assert_eq!(sources.len(), 3);
+        assert_eq!(sources[0].name, "msstore");
+        assert!(!sources[0].explicit);
+        assert_eq!(sources[2].name, "winget-font");
+        assert!(sources[2].explicit);
+    }
+
+    #[test]
+    fn exact_search_returns_a_source_qualified_candidate() {
+        let provider = provider(FakeRunner::ok(fixture("search-git-exact"), Some(0)));
+        let apps = provider.search("Git.Git", 10).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].display_name(), "Git");
+        assert_eq!(apps[0].version(), Some("2.56.1.2"));
+        assert_eq!(apps[0].refs()[0].id.as_str(), "Git.Git");
+        assert_eq!(apps[0].refs()[0].source.as_str(), "winget");
+    }
+
+    #[test]
+    fn cjk_names_do_not_shift_the_id_column() {
+        let text = "\
+Name                  Id             Version\r
+--------------------------------------------\r
+微信读书              XP8C2F455C83C7 Unknown\r
+";
+        let provider = provider(FakeRunner::ok(text, Some(0)));
+        let apps = provider.search("微信", 5).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].display_name(), "微信读书");
+        assert_eq!(apps[0].refs()[0].id.as_str(), "XP8C2F455C83C7");
+    }
+
+    #[test]
+    fn extra_columns_do_not_bleed_into_the_last_requested_cell() {
+        // Winget adds a Match column for tag matches; Version must stop there.
+        let text = "\
+Name                 Id                       Version   Match     Source\r
+-------------------------------------------------------------------------\r
+OpenCherry Desktop   4nry.OpenCherryDesktop   0.0.1     Tag: git  winget\r
+";
+        let provider = provider(FakeRunner::ok(text, Some(0)));
+        let apps = provider.search("git", 5).unwrap();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].refs()[0].id.as_str(), "4nry.OpenCherryDesktop");
+        assert_eq!(apps[0].version(), Some("0.0.1"));
+    }
+
+    #[test]
+    fn no_match_is_an_empty_result() {
+        let provider = provider(FakeRunner::ok(fixture("search-none"), Some(NO_MATCH_CODE)));
+        assert!(
+            provider
+                .search("Contoso.NotARealPackage", 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn zero_limit_does_not_launch_the_cli() {
+        let provider = WingetProvider::new(ExplodingRunner);
+        assert!(provider.search("Git.Git", 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unrecognised_output_is_not_mistaken_for_an_empty_result() {
+        let provider = provider(FakeRunner::ok("garbage\n", Some(0)));
+        assert!(matches!(
+            provider.search("Git", 5),
+            Err(ProviderError::InvalidOutput { .. })
+        ));
+    }
+
+    #[test]
+    fn details_expose_source_facts_including_the_installer_hash() {
+        let provider = provider(FakeRunner::ok(fixture("show-git"), Some(0)));
+        let details = provider.details(&git_ref()).unwrap();
+        assert_eq!(details.name, "Git");
+        assert_eq!(details.version.as_deref(), Some("2.56.1.2"));
+        assert_eq!(
+            details.publisher.as_deref(),
+            Some("The Git Development Community")
+        );
+        assert_eq!(details.license.as_deref(), Some("GPL-2.0"));
+        assert_eq!(
+            details.homepage.as_deref(),
+            Some("https://gitforwindows.org/")
+        );
+        assert_eq!(
+            details.installer_sha256.as_deref(),
+            Some("4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f")
+        );
+        let description = details.description.unwrap();
+        assert!(description.contains("分布式版本控制系统"));
+        assert!(description.contains('\n'));
+    }
+
+    #[test]
+    fn details_for_a_missing_package_are_not_found() {
+        let provider = provider(FakeRunner::ok(
+            "No package found matching input criteria.",
+            Some(NO_MATCH_CODE),
+        ));
+        assert_eq!(provider.details(&git_ref()), Err(ProviderError::NotFound));
+    }
+
+    #[test]
+    fn details_for_another_package_are_rejected() {
+        let provider = provider(FakeRunner::ok(fixture("show-git"), Some(0)));
+        let other = PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget").unwrap(),
+            PackageId::new("GitHub.cli").unwrap(),
+        );
+        assert!(matches!(
+            provider.details(&other),
+            Err(ProviderError::InvalidOutput { .. })
+        ));
+    }
+
+    #[test]
+    fn inventory_keeps_only_rows_attributed_to_this_source() {
+        let text = "\
+Name Id      Version  Available Source\r
+--------------------------------------\r
+Git  Git.Git 2.55.0.2 2.56.1.2  winget\r
+Other Other.App 1.0     1.1       msstore\r
+Bare Bare.App 1.0\r
+";
+        let provider = provider(FakeRunner::ok(text, Some(0)));
+        let installed = provider.installed().unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].package.id.as_str(), "Git.Git");
+        assert_eq!(installed[0].installed_version, "2.55.0.2");
+        assert_eq!(installed[0].scope, InstallScope::Unknown);
+        assert_eq!(
+            installed[0].ownership,
+            Ownership::Observed {
+                provider: ProviderKind::Winget
+            }
+        );
+    }
+
+    #[test]
+    fn captured_inventory_row_with_source_is_parsed() {
+        let provider = provider(FakeRunner::ok(fixture("list-git"), Some(0)));
+        let installed = provider.installed().unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].package.id.as_str(), "Git.Git");
+    }
+
+    #[test]
+    fn inventory_without_a_source_column_is_rejected() {
+        let provider = provider(FakeRunner::ok(fixture("list-git-exact"), Some(0)));
+        assert!(matches!(
+            provider.installed(),
+            Err(ProviderError::InvalidOutput { .. })
+        ));
+    }
+}

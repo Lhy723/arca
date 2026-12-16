@@ -110,7 +110,10 @@ pub(crate) struct Shell {
 
 impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter synthetic rows"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search WinGet community packages, then press Enter")
+        });
         let subscription = cx.subscribe(
             &search,
             |this: &mut Shell,
@@ -140,9 +143,26 @@ impl Shell {
         shell
     }
 
-    fn apply_filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        if query == self.query {
+    /// Probes the source CLI once, off the UI thread.
+    fn probe_source(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async { catalog::probe() });
+        cx.spawn(async move |this, cx| {
+            let health = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.health = match health {
+                    Ok(health) => Health::Known(health),
+                    Err(error) => Health::Failed(error.to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Submits the current query; only the newest submission may update the pane.
+    fn search_now(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value().trim().to_owned();
+        if query.is_empty() {
             return;
         }
         self.generation += 1;
@@ -329,6 +349,34 @@ impl Shell {
             .footer(footer)
     }
 
+    fn status_line(&self) -> String {
+        let source = match &self.health {
+            Health::Probing => "checking winget…".to_owned(),
+            Health::Known(ProviderHealth::Ready {
+                version: Some(version),
+            }) => {
+                format!("winget {version} · read-only community source")
+            }
+            Health::Known(ProviderHealth::Ready { version: None }) => {
+                "winget ready · read-only community source".to_owned()
+            }
+            Health::Known(ProviderHealth::Missing { guidance }) => guidance.clone(),
+            Health::Known(ProviderHealth::Broken { reason }) => {
+                format!("winget is not usable: {reason}")
+            }
+            Health::Failed(error) => format!("winget probe failed: {error}"),
+        };
+        let catalog = match &self.catalog {
+            Catalog::Idle => "Type a package name and press Enter.".to_owned(),
+            Catalog::Loading { query } => format!("Searching \"{query}\"…"),
+            Catalog::Ready { query, apps } => format!("{} results for \"{query}\"", apps.len()),
+            Catalog::Failed { query, message } => {
+                format!("Search for \"{query}\" failed: {message}")
+            }
+        };
+        format!("{source} · {catalog}")
+    }
+
     fn render_header(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let section = self.section;
         let status = self.status_line();
@@ -434,7 +482,7 @@ impl Shell {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(row.detail.clone()),
+                            .child(format!("{} · {version} · {}", package.id, package.source)),
                     ),
             )
     }

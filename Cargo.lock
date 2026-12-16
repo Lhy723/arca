@@ -288,6 +288,8 @@ dependencies = [
 name = "arca-app"
 version = "0.0.0"
 dependencies = [
+ "arca-core",
+ "arca-providers",
  "gpui-kit",
 ]
 
@@ -296,6 +298,14 @@ name = "arca-core"
 version = "0.0.0"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "arca-providers"
+version = "0.0.0"
+dependencies = [
+ "arca-core",
+ "unicode-width",
 ]
 
 [[package]]
