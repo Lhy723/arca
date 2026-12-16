@@ -2294,14 +2294,27 @@ impl Shell {
                             ),
                         )),
                 );
+                let task_spec = std::env::current_exe().ok().and_then(|path| {
+                    arca_runtime::TaskRegistration::new(
+                        &path,
+                        self.preferences.update_policy().window().start_minute(),
+                    )
+                    .ok()
+                });
                 panel = panel.child(
                     div()
                         .max_w(px(640.))
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(
-                            self.t("Tray and Task Scheduler modes arrive with the updater milestone; nothing runs while Arca is closed in this build."),
-                        ),
+                        .child(match &task_spec {
+                            Some(spec) => i18n::fill(
+                                self.t("Planned Task Scheduler task: {run} daily at {time}. Registration needs explicit authorization and is not verified in this build; nothing runs while Arca is closed."),
+                                &[("run", &spec.task_run()), ("time", &spec.start_time())],
+                            ),
+                            None => self
+                                .t("Task Scheduler mode is unavailable: the worker path could not be resolved.")
+                                .to_owned(),
+                        }),
                 );
                 panel = panel.child(
                     div()

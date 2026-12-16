@@ -282,6 +282,12 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "正在对 {id} 执行 {kind}。WinGet 无法报告可靠进度。"
             }
             "{kind} {id}: {state}{message}" => "{kind} {id}：{state}{message}",
+            "Planned Task Scheduler task: {run} daily at {time}. Registration needs explicit authorization and is not verified in this build; nothing runs while Arca is closed." => {
+                "计划中的任务计划程序任务：{run}，每天 {time} 运行。注册需要明确授权，本版本尚未验证；Arca 关闭时不会运行任何内容。"
+            }
+            "Task Scheduler mode is unavailable: the worker path could not be resolved." => {
+                "任务计划程序模式不可用：无法解析工作进程路径。"
+            }
             other => other,
         },
     }

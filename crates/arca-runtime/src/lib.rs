@@ -4,11 +4,16 @@
 mod audit;
 mod claim;
 mod plan;
+mod scheduler;
 mod worker;
 
 pub use audit::{AuditLog, AuditRecord};
 pub use claim::{ClaimError, PassClaim, STALE_AFTER_SECS, now_unix};
 pub use plan::{PlannedUpdate, plan};
+pub use scheduler::{
+    RegisteredTask, SchedulerError, TASK_NAME, TaskRegistration, WORKER_FLAG, delete_args,
+    parse_registered_task, query_args,
+};
 pub use worker::{
     PassOutcome, PassPaths, PassReport, WorkerOptions, minute_of_day, run_pass, run_pass_at,
 };
