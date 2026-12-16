@@ -77,14 +77,14 @@ Things that must be observed, not assumed:
 
 ```powershell
 # before
-schtasks.exe /Query /TN \Arca\UpdateWorker /XML
+schtasks.exe /Query /TN Arca\AutomaticUpdates /XML
 
 # in Arca: Settings → When the window closes → Scheduled → Register scheduled updates
 # the confirmation card must show exactly the command that will run, e.g.
-# schtasks.exe /Create /TN Arca\UpdateWorker /XML <definition> /F
+# schtasks.exe /Create /TN Arca\AutomaticUpdates /XML <definition> /F
 
-schtasks.exe /Query /TN \Arca\UpdateWorker /XML
-schtasks.exe /Run   /TN \Arca\UpdateWorker
+schtasks.exe /Query /TN Arca\AutomaticUpdates /XML
+schtasks.exe /Run   /TN Arca\AutomaticUpdates
 ```
 
 Verify the registered action is `"<path>\arca-app.exe" --update-worker`, the
@@ -96,7 +96,7 @@ Then remove it through Arca (Remove), confirm `schtasks /Query` now reports the
 task is missing, and confirm nothing was left behind:
 
 ```powershell
-schtasks.exe /Query /TN \Arca\UpdateWorker /XML   # expect: cannot find the file
+schtasks.exe /Query /TN Arca\AutomaticUpdates /XML   # expect: cannot find the file
 Get-ScheduledTask | Where-Object TaskName -like '*Arca*'   # expect: empty
 ```
 

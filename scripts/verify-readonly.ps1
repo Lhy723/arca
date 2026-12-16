@@ -90,9 +90,33 @@ try {
         Report 'scoop inventory' ($list.Code -eq 0 -and $rows -ge 2) "$([Math]::Max(0, $rows - 2)) package line(s), exit $($list.Code)"
     }
 
-    $task = Get-CommandLine 'schtasks.exe' @('/Query', '/TN', '\Arca\UpdateWorker', '/XML')
-    $missing = $task.Code -ne 0
-    Report 'scheduled task query' ($task.Code -eq 0 -or $missing) $(if ($missing) { "no Arca task registered (exit $($task.Code), expected before registration)" } else { 'an Arca task exists' })
+    # The name must match arca_runtime::scheduler::TASK_NAME; the runtime is the
+    # only thing allowed to create it, and a read-only session must not leave one.
+    # The service is proved to answer before its silence is read as "no task",
+    # because schtasks' "cannot find the file" text is localized.
+    $registered = $null
+    $taskDetail = ''
+    $serviceAnswers = @(Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue |
+        Select-Object -First 1).Count -gt 0
+    if ($serviceAnswers) {
+        $found = @(Get-ScheduledTask -TaskPath '\Arca\' -ErrorAction SilentlyContinue |
+            Where-Object { $_.TaskName -eq 'AutomaticUpdates' })
+        $registered = $found.Count -gt 0
+    }
+    else {
+        $taskDetail = 'the Task Scheduler service did not answer'
+    }
+    Report 'scheduled task query' ($null -ne $registered -and -not $registered) $(
+        if ($registered) {
+            'an Arca task is registered; a read-only session must leave none behind'
+        }
+        elseif ($null -eq $registered) {
+            $taskDetail
+        }
+        else {
+            'no Arca task registered'
+        }
+    )
 
     # The scheduler layer builds these schtasks vectors
     # (crates/arca-runtime/src/scheduler.rs); the switches must exist here.

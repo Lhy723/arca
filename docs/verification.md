@@ -50,6 +50,13 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | A cached search answers without a user-visible wait | **test** `xtask bench-cache`: 5.3 ms cached lookup for 4 872 apps; see [`performance.md`](performance.md) |
 | Startup does not wait on any source | **host** release build: 511 ms from launch to a visible window, 79.2 MiB working set afterwards |
 
+## Untrusted identifiers
+
+| Claim | Evidence |
+| --- | --- |
+| An id that renders differently from the bytes executed is rejected | **test** `arca-core` `identifiers_reject_invisible_formatting_characters`: `moc.elgoog\u{202E}`, `wing\u{200B}et`, `Git\u{FEFF}.Git` are refused; ordinary non-ASCII words stay legal |
+| The read-only gate notices an Arca scheduled task | **host** `scripts/verify-readonly.ps1` queries `Arca\AutomaticUpdates` (the name `arca_runtime::scheduler::TASK_NAME` registers) through `Get-ScheduledTask`, and fails when it exists — verified both absent (13/13) and by reading the condition |
+
 ## Persistence
 
 | Claim | Evidence |

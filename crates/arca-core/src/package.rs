@@ -9,12 +9,30 @@ const MAX_IDENTIFIER_LEN: usize = 256;
 pub enum IdentityError {
     #[error("identifier must not be empty")]
     Empty,
-    #[error("identifier must not contain whitespace or control characters")]
+    #[error("identifier must not contain whitespace, control or invisible formatting characters")]
     InvalidCharacters,
     #[error("identifier must be at most {MAX_IDENTIFIER_LEN} bytes")]
     TooLong,
     #[error("a catalog application needs at least one package reference")]
     NoCandidates,
+}
+
+/// Characters in the Unicode `Cf` (format) category, which `is_control` does
+/// not cover.
+///
+/// A provider id is shown to the user in the consent card and then passed as an
+/// argument byte for byte, so an id carrying, say, U+202E would render in one
+/// order and install in another. Nothing legitimate needs them in an id, so the
+/// gate refuses them instead of trying to escape them at every render site.
+fn is_invisible_format(ch: char) -> bool {
+    matches!(ch,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+        | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 fn validate_identifier(raw: String) -> Result<String, IdentityError> {
@@ -24,7 +42,10 @@ fn validate_identifier(raw: String) -> Result<String, IdentityError> {
     if raw.len() > MAX_IDENTIFIER_LEN {
         return Err(IdentityError::TooLong);
     }
-    if raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+    if raw
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control() || is_invisible_format(ch))
+    {
         return Err(IdentityError::InvalidCharacters);
     }
     Ok(raw)
@@ -259,6 +280,26 @@ mod tests {
             SourceId::new("winget").unwrap(),
             PackageId::new("Git.Git").unwrap(),
         )
+    }
+
+    #[test]
+    fn identifiers_reject_invisible_formatting_characters() {
+        // A right-to-left override would render "moc.elgoog<E2><80><AE>" as a
+        // different, plausible package while the bytes executed stay the same.
+        assert_eq!(
+            PackageId::new("moc.elgoog\u{202E}"),
+            Err(IdentityError::InvalidCharacters)
+        );
+        assert_eq!(
+            SourceId::new("wing\u{200B}et"),
+            Err(IdentityError::InvalidCharacters)
+        );
+        assert_eq!(
+            PackageId::new("Git\u{FEFF}.Git"),
+            Err(IdentityError::InvalidCharacters)
+        );
+        // Ordinary non-ASCII text is not a formatting character and stays legal.
+        assert!(PackageId::new("Git.配置").is_ok());
     }
 
     #[test]
