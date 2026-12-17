@@ -155,8 +155,9 @@ impl<R: CommandRunner> ScoopProvider<R> {
         kind: OperationKind,
         package: &PackageRef,
         version: Option<&str>,
+        scope: InstallScope,
     ) -> ProviderResult<()> {
-        let arguments = exact_arguments(kind, package, version)?;
+        let arguments = exact_arguments(kind, package, version, scope)?;
         self.run_text(&arguments[0], Some(&arguments[1]), MUTATE_TIMEOUT)?;
         Ok(())
     }
@@ -310,16 +311,26 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
         })
     }
 
-    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
-        self.mutate(OperationKind::Install, package, version)
+    fn install(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()> {
+        self.mutate(OperationKind::Install, package, version, scope)
     }
 
-    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
-        self.mutate(OperationKind::Update, package, version)
+    fn update(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()> {
+        self.mutate(OperationKind::Update, package, version, scope)
     }
 
-    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
-        self.mutate(OperationKind::Uninstall, package, None)
+    fn uninstall(&self, package: &PackageRef, scope: InstallScope) -> ProviderResult<()> {
+        self.mutate(OperationKind::Uninstall, package, None, scope)
     }
 }
 
@@ -358,10 +369,18 @@ pub fn exact_arguments(
     kind: OperationKind,
     package: &PackageRef,
     version: Option<&str>,
+    scope: InstallScope,
 ) -> ProviderResult<Vec<String>> {
     if version.is_some() {
         return Err(ProviderError::Unsupported {
             operation: "version-pinned Scoop operations",
+        });
+    }
+    // Scoop installs into the user's own profile: a machine-scope request is
+    // refused instead of being silently installed somewhere else.
+    if scope == InstallScope::Machine {
+        return Err(ProviderError::Unsupported {
+            operation: "machine-scope Scoop operations",
         });
     }
     let (subcommand, argument) = match kind {
@@ -570,7 +589,9 @@ mod tests {
     #[test]
     fn install_passes_the_package_id_through_the_environment() {
         let provider = provider(FakeRunner::ok("Installing 'brotli' (1.1.0).\n"));
-        provider.install(&brotli(), None).unwrap();
+        provider
+            .install(&brotli(), None, InstallScope::Unknown)
+            .unwrap();
         let calls = provider.runner.calls.borrow();
         let request = &calls[0];
         assert!(
@@ -592,8 +613,12 @@ mod tests {
     #[test]
     fn update_and_uninstall_use_their_scoop_commands() {
         let provider = provider(FakeRunner::ok("done\n"));
-        provider.update(&brotli(), None).unwrap();
-        provider.uninstall(&brotli()).unwrap();
+        provider
+            .update(&brotli(), None, InstallScope::Unknown)
+            .unwrap();
+        provider
+            .uninstall(&brotli(), InstallScope::Unknown)
+            .unwrap();
         let calls = provider.runner.calls.borrow();
         assert!(
             calls[0]
@@ -612,9 +637,31 @@ mod tests {
     #[test]
     fn a_pinned_version_is_refused_before_any_command_runs() {
         let provider = provider(FakeRunner::ok("done\n"));
-        let error = provider.install(&brotli(), Some("1.0.9")).unwrap_err();
+        let error = provider
+            .install(&brotli(), Some("1.0.9"), InstallScope::Unknown)
+            .unwrap_err();
         assert!(matches!(error, ProviderError::Unsupported { .. }));
         assert!(provider.runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_machine_scope_scoop_request_is_refused_before_any_command_runs() {
+        let provider = provider(FakeRunner::ok("done\n"));
+        let error = provider
+            .install(&brotli(), None, InstallScope::Machine)
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ProviderError::Unsupported { operation } if operation.contains("machine-scope Scoop")
+        ));
+        assert!(provider.runner.calls.borrow().is_empty());
+
+        // The user's own profile is where Scoop installs, so a user scope is
+        // simply the normal case and the command is the same one.
+        provider
+            .install(&brotli(), None, InstallScope::User)
+            .expect("user scope");
+        assert_eq!(provider.runner.calls.borrow().len(), 1);
     }
 
     #[test]

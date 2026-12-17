@@ -20,6 +20,9 @@ pub struct MutationRecord {
     pub kind: OperationKind,
     pub package: PackageRef,
     pub version: Option<String>,
+    /// What the caller consented to install into, so a test can prove the scope
+    /// reaches the provider instead of being dropped in the middle.
+    pub scope: InstallScope,
 }
 
 /// Shared state is behind `Rc` so clones keep recording into the same
@@ -101,11 +104,13 @@ impl FakeProvider {
         kind: OperationKind,
         package: &PackageRef,
         version: Option<&str>,
+        scope: InstallScope,
     ) -> ProviderResult<()> {
         self.mutations.borrow_mut().push(MutationRecord {
             kind,
             package: package.clone(),
             version: version.map(str::to_owned),
+            scope,
         });
         if let Some(error) = self.mutation_error.borrow_mut().take() {
             return Err(error);
@@ -210,16 +215,26 @@ impl PackageProvider for FakeProvider {
         Ok(self.updates.borrow().clone())
     }
 
-    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
-        self.mutate(OperationKind::Install, package, version)
+    fn install(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()> {
+        self.mutate(OperationKind::Install, package, version, scope)
     }
 
-    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
-        self.mutate(OperationKind::Update, package, version)
+    fn update(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()> {
+        self.mutate(OperationKind::Update, package, version, scope)
     }
 
-    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
-        self.mutate(OperationKind::Uninstall, package, None)
+    fn uninstall(&self, package: &PackageRef, scope: InstallScope) -> ProviderResult<()> {
+        self.mutate(OperationKind::Uninstall, package, None, scope)
     }
 }
 
@@ -356,15 +371,19 @@ mod tests {
         let provider = FakeProvider::new(ProviderKind::Winget);
         let package = git();
 
-        provider.install(&package, Some("2.56.1.2")).unwrap();
+        provider
+            .install(&package, Some("2.56.1.2"), InstallScope::Unknown)
+            .unwrap();
         let installed = provider.installed().unwrap();
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].installed_version, "2.56.1.2");
 
-        provider.update(&package, Some("2.57.0")).unwrap();
+        provider
+            .update(&package, Some("2.57.0"), InstallScope::Unknown)
+            .unwrap();
         assert_eq!(provider.installed().unwrap()[0].installed_version, "2.57.0");
 
-        provider.uninstall(&package).unwrap();
+        provider.uninstall(&package, InstallScope::Unknown).unwrap();
         assert!(provider.installed().unwrap().is_empty());
 
         let kinds: Vec<OperationKind> = provider
@@ -389,7 +408,11 @@ mod tests {
             reason: "elevation declined".to_owned(),
         });
 
-        assert!(provider.install(&git(), None).is_err());
+        assert!(
+            provider
+                .install(&git(), None, InstallScope::Unknown)
+                .is_err()
+        );
         assert!(provider.installed().unwrap().is_empty());
         assert_eq!(provider.mutations().len(), 1);
     }

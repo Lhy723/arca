@@ -156,6 +156,7 @@ impl<R: CommandRunner> WingetProvider<R> {
         subcommand: &str,
         package: &PackageRef,
         version: Option<&str>,
+        scope: InstallScope,
         timeout: Duration,
     ) -> ProviderResult<()> {
         // The read path refuses a ref from another source; a mutation must too,
@@ -172,7 +173,7 @@ impl<R: CommandRunner> WingetProvider<R> {
             });
         }
         let version = validate_version(version)?;
-        let args = mutation_arguments(subcommand, package, version.as_deref());
+        let args = mutation_arguments(subcommand, package, version.as_deref(), scope);
 
         let output = self.run(
             &CommandRequest::new(&self.program)
@@ -200,6 +201,7 @@ pub fn exact_arguments(
     kind: OperationKind,
     package: &PackageRef,
     version: Option<&str>,
+    scope: InstallScope,
 ) -> ProviderResult<Vec<String>> {
     let subcommand = match kind {
         OperationKind::Install => "install",
@@ -214,13 +216,26 @@ pub fn exact_arguments(
             operation: "version-pinned Microsoft Store operations",
         });
     }
-    Ok(mutation_arguments(subcommand, package, version.as_deref()))
+    // The Store decides where its package lands; a scope would be accepted and
+    // then ignored, so a scoped Store request is refused instead of pretended.
+    if scope != InstallScope::Unknown && package.provider == ProviderKind::MsStore {
+        return Err(ProviderError::Unsupported {
+            operation: "scoped Microsoft Store operations",
+        });
+    }
+    Ok(mutation_arguments(
+        subcommand,
+        package,
+        version.as_deref(),
+        scope,
+    ))
 }
 
 fn mutation_arguments(
     subcommand: &str,
     package: &PackageRef,
     version: Option<&str>,
+    scope: InstallScope,
 ) -> Vec<String> {
     let mut args = vec![
         subcommand.to_owned(),
@@ -244,7 +259,22 @@ fn mutation_arguments(
         args.push("--version".to_owned());
         args.push(version.to_owned());
     }
+    // The scope observed for an installed package is what the manager must act
+    // on: without it a machine install can be shadowed by a user-scope copy.
+    if let Some(scope) = scope_argument(scope) {
+        args.push("--scope".to_owned());
+        args.push(scope.to_owned());
+    }
     args
+}
+
+/// Winget's own spelling of a scope, or nothing when the scope is unknown.
+fn scope_argument(scope: InstallScope) -> Option<&'static str> {
+    match scope {
+        InstallScope::User => Some("user"),
+        InstallScope::Machine => Some("machine"),
+        InstallScope::Unknown => None,
+    }
 }
 
 /// Versions are untrusted display data: reject empty or control characters
@@ -513,19 +543,29 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
         Ok(updates)
     }
 
-    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+    fn install(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()> {
         self.require_mutation("install")?;
-        self.mutate("install", package, version, INSTALL_TIMEOUT)
+        self.mutate("install", package, version, scope, INSTALL_TIMEOUT)
     }
 
-    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+    fn update(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()> {
         self.require_mutation("update")?;
-        self.mutate("upgrade", package, version, INSTALL_TIMEOUT)
+        self.mutate("upgrade", package, version, scope, INSTALL_TIMEOUT)
     }
 
-    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
+    fn uninstall(&self, package: &PackageRef, scope: InstallScope) -> ProviderResult<()> {
         self.require_mutation("uninstall")?;
-        self.mutate("uninstall", package, None, UNINSTALL_TIMEOUT)
+        self.mutate("uninstall", package, None, scope, UNINSTALL_TIMEOUT)
     }
 }
 
@@ -960,7 +1000,7 @@ mod tests {
             Err(ProviderError::Unsupported { .. })
         ));
         assert!(matches!(
-            provider.uninstall(&package),
+            provider.uninstall(&package, InstallScope::Unknown),
             Err(ProviderError::Unsupported { .. })
         ));
         assert_eq!(provider.runner.calls.borrow().len(), 0);
@@ -1094,7 +1134,9 @@ OpenCherry Desktop   4nry.OpenCherryDesktop   0.0.1     Tag: git  winget\r
             SourceId::new("msstore").expect("static source"),
             PackageId::new("9NBLGGH4NNS1").expect("static id"),
         );
-        provider.install(&store_ref, None).expect("store install");
+        provider
+            .install(&store_ref, None, InstallScope::Unknown)
+            .expect("store install");
 
         let calls = provider.runner.calls.borrow();
         assert_eq!(calls.len(), 1);
@@ -1270,9 +1312,56 @@ Bare Bare.App 1.0\r
     }
 
     #[test]
+    fn an_observed_scope_reaches_the_manager() {
+        let user = exact_arguments(OperationKind::Install, &git_ref(), None, InstallScope::User)
+            .expect("user scope");
+        assert!(contains_pair(&user, "--scope", "user"));
+
+        let machine = exact_arguments(
+            OperationKind::Install,
+            &git_ref(),
+            None,
+            InstallScope::Machine,
+        )
+        .expect("machine scope");
+        assert!(contains_pair(&machine, "--scope", "machine"));
+
+        // An unknown scope is not guessed at: the manager decides.
+        let unknown = exact_arguments(
+            OperationKind::Install,
+            &git_ref(),
+            None,
+            InstallScope::Unknown,
+        )
+        .expect("unknown scope");
+        assert!(!unknown.iter().any(|arg| arg == "--scope"));
+    }
+
+    #[test]
+    fn a_scoped_store_request_is_refused_instead_of_pretended() {
+        let store_ref = PackageRef::new(
+            ProviderKind::MsStore,
+            SourceId::new("msstore").expect("static source"),
+            PackageId::new("9NBLGGH4NNS1").expect("static id"),
+        );
+        assert!(matches!(
+            exact_arguments(
+                OperationKind::Install,
+                &store_ref,
+                None,
+                InstallScope::Machine
+            ),
+            Err(ProviderError::Unsupported { operation })
+                if operation.contains("scoped Microsoft Store")
+        ));
+    }
+
+    #[test]
     fn install_uses_the_exact_source_qualified_identity() {
         let provider = WingetProvider::new(RecordingRunner::default());
-        provider.install(&git_ref(), Some("2.56.1.2")).unwrap();
+        provider
+            .install(&git_ref(), Some("2.56.1.2"), InstallScope::Unknown)
+            .unwrap();
 
         let calls = provider.runner.calls.borrow();
         assert_eq!(calls.len(), 1);
@@ -1290,7 +1379,9 @@ Bare Bare.App 1.0\r
     #[test]
     fn update_uses_upgrade_and_the_same_exact_identity() {
         let provider = WingetProvider::new(RecordingRunner::default());
-        provider.update(&git_ref(), None).unwrap();
+        provider
+            .update(&git_ref(), None, InstallScope::Unknown)
+            .unwrap();
 
         let calls = provider.runner.calls.borrow();
         let args = &calls[0].args;
@@ -1303,7 +1394,9 @@ Bare Bare.App 1.0\r
     #[test]
     fn uninstall_does_not_accept_package_agreements() {
         let provider = WingetProvider::new(RecordingRunner::default());
-        provider.uninstall(&git_ref()).unwrap();
+        provider
+            .uninstall(&git_ref(), InstallScope::Unknown)
+            .unwrap();
 
         let calls = provider.runner.calls.borrow();
         let args = &calls[0].args;
@@ -1317,9 +1410,16 @@ Bare Bare.App 1.0\r
     #[test]
     fn the_preview_matches_the_arguments_that_run() {
         let provider = WingetProvider::new(RecordingRunner::default());
-        provider.install(&git_ref(), Some("2.56.1.2")).unwrap();
-        let preview =
-            exact_arguments(OperationKind::Install, &git_ref(), Some("2.56.1.2")).unwrap();
+        provider
+            .install(&git_ref(), Some("2.56.1.2"), InstallScope::Unknown)
+            .unwrap();
+        let preview = exact_arguments(
+            OperationKind::Install,
+            &git_ref(),
+            Some("2.56.1.2"),
+            InstallScope::Unknown,
+        )
+        .unwrap();
 
         let calls = provider.runner.calls.borrow();
         assert_eq!(calls[0].args, preview);
@@ -1329,10 +1429,18 @@ Bare Bare.App 1.0\r
 
     #[test]
     fn mutations_pin_the_output_locale() {
-        let preview = exact_arguments(OperationKind::Install, &git_ref(), None).unwrap();
+        let preview = exact_arguments(
+            OperationKind::Install,
+            &git_ref(),
+            None,
+            InstallScope::Unknown,
+        )
+        .unwrap();
         assert!(contains_pair(&preview, "--output-locale", "en-US"));
         let provider = WingetProvider::new(RecordingRunner::default());
-        provider.install(&git_ref(), None).unwrap();
+        provider
+            .install(&git_ref(), None, InstallScope::Unknown)
+            .unwrap();
         assert!(contains_pair(
             &provider.runner.calls.borrow()[0].args,
             "--output-locale",
@@ -1357,7 +1465,7 @@ Bare Bare.App 1.0\r
     fn invalid_versions_are_rejected_before_winget_runs() {
         let provider = WingetProvider::new(RecordingRunner::default());
         assert!(matches!(
-            provider.install(&git_ref(), Some("   ")),
+            provider.install(&git_ref(), Some("   "), InstallScope::Unknown),
             Err(ProviderError::InvalidOutput { .. })
         ));
         assert!(provider.runner.calls.borrow().is_empty());
@@ -1371,7 +1479,9 @@ Bare Bare.App 1.0\r
             stderr: String::new(),
         }));
         assert_eq!(
-            provider.install(&git_ref(), None).unwrap_err(),
+            provider
+                .install(&git_ref(), None, InstallScope::Unknown)
+                .unwrap_err(),
             ProviderError::NotFound
         );
     }

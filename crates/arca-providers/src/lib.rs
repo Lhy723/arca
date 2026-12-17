@@ -43,13 +43,23 @@ pub fn preview_command(request: &OperationRequest) -> ProviderResult<String> {
     match request.target.provider {
         ProviderKind::Winget | ProviderKind::MsStore => Ok(format!(
             "winget {}",
-            winget::exact_arguments(request.kind, &request.target, request.version.as_deref())?
-                .join(" ")
+            winget::exact_arguments(
+                request.kind,
+                &request.target,
+                request.version.as_deref(),
+                request.scope
+            )?
+            .join(" ")
         )),
         ProviderKind::Scoop => Ok(format!(
             "scoop {}",
-            scoop::exact_arguments(request.kind, &request.target, request.version.as_deref())?
-                .join(" ")
+            scoop::exact_arguments(
+                request.kind,
+                &request.target,
+                request.version.as_deref(),
+                request.scope
+            )?
+            .join(" ")
         )),
     }
 }

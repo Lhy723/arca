@@ -80,13 +80,17 @@ impl<P: PackageProvider> OperationService<P> {
 
         let before = self.find(&request.target)?;
         let outcome = match request.kind {
-            OperationKind::Install => self
-                .provider
-                .install(&request.target, request.version.as_deref()),
-            OperationKind::Update => self
-                .provider
-                .update(&request.target, request.version.as_deref()),
-            OperationKind::Uninstall => self.provider.uninstall(&request.target),
+            // The scope the user consented to is part of the request: a machine
+            // install must not silently become a user install, or the reverse.
+            OperationKind::Install => {
+                self.provider
+                    .install(&request.target, request.version.as_deref(), request.scope)
+            }
+            OperationKind::Update => {
+                self.provider
+                    .update(&request.target, request.version.as_deref(), request.scope)
+            }
+            OperationKind::Uninstall => self.provider.uninstall(&request.target, request.scope),
         };
 
         let (state, message, observed) = match outcome {
@@ -344,6 +348,26 @@ mod tests {
             service.execute(&request, &consent).unwrap_err(),
             ServiceError::InvalidRequest { .. }
         ));
+    }
+
+    #[test]
+    fn the_consented_scope_reaches_the_provider() {
+        let service = OperationService::new(provider());
+        let request = OperationRequest {
+            scope: InstallScope::Machine,
+            ..make_request(OperationKind::Install, Some("2.56.1.2"))
+        };
+        let consent = Consent::grant(&request);
+
+        service.execute(&request, &consent).unwrap();
+
+        let mutations = service.provider().mutations();
+        assert_eq!(mutations.len(), 1);
+        assert_eq!(
+            mutations[0].scope,
+            InstallScope::Machine,
+            "a consented scope must not be dropped between the dialog and the manager"
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! installation) instead of substituting another source.
 
 use arca_core::{
-    CatalogApp, CatalogDetails, InstalledInstance, PackageProvider, PackageRef,
+    CatalogApp, CatalogDetails, InstallScope, InstalledInstance, PackageProvider, PackageRef,
     ProviderCapabilities, ProviderError, ProviderHealth, ProviderKind, ProviderResult,
 };
 use arca_providers::{ScoopInstallation, ScoopProvider, SystemCommandRunner, WingetProvider};
@@ -100,27 +100,37 @@ impl PackageProvider for Source {
         }
     }
 
-    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+    fn install(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()> {
         match self {
-            Self::Winget(provider) => provider.install(package, version),
-            Self::Store(provider) => provider.install(package, version),
-            Self::Scoop(provider) => provider.install(package, version),
+            Self::Winget(provider) => provider.install(package, version, scope),
+            Self::Store(provider) => provider.install(package, version, scope),
+            Self::Scoop(provider) => provider.install(package, version, scope),
         }
     }
 
-    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()> {
+    fn update(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()> {
         match self {
-            Self::Winget(provider) => provider.update(package, version),
-            Self::Store(provider) => provider.update(package, version),
-            Self::Scoop(provider) => provider.update(package, version),
+            Self::Winget(provider) => provider.update(package, version, scope),
+            Self::Store(provider) => provider.update(package, version, scope),
+            Self::Scoop(provider) => provider.update(package, version, scope),
         }
     }
 
-    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()> {
+    fn uninstall(&self, package: &PackageRef, scope: InstallScope) -> ProviderResult<()> {
         match self {
-            Self::Winget(provider) => provider.uninstall(package),
-            Self::Store(provider) => provider.uninstall(package),
-            Self::Scoop(provider) => provider.uninstall(package),
+            Self::Winget(provider) => provider.uninstall(package, scope),
+            Self::Store(provider) => provider.uninstall(package, scope),
+            Self::Scoop(provider) => provider.uninstall(package, scope),
         }
     }
 }

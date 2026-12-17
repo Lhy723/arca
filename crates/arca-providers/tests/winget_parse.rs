@@ -1,5 +1,6 @@
 use arca_core::{
-    PackageId, PackageProvider, PackageRef, ProviderError, ProviderKind, ProviderResult, SourceId,
+    InstallScope, PackageId, PackageProvider, PackageRef, ProviderError, ProviderKind,
+    ProviderResult, SourceId,
 };
 use arca_providers::{CommandOutput, CommandRequest, CommandRunner, WingetProvider};
 
@@ -134,14 +135,14 @@ fn a_mutation_for_another_source_is_refused_before_any_process_runs() {
     ];
     for package in foreign_sources {
         let error = community
-            .install(&package, None)
+            .install(&package, None, InstallScope::Unknown)
             .expect_err("a foreign ref must be refused");
         assert!(
             matches!(error, ProviderError::Unsupported { .. }),
             "unexpected error: {error:?}"
         );
         let error = community
-            .uninstall(&package)
+            .uninstall(&package, InstallScope::Unknown)
             .expect_err("a foreign ref must be refused");
         assert!(
             matches!(error, ProviderError::Unsupported { .. }),
@@ -363,14 +364,14 @@ fn mutations_map_no_match_markers_on_stderr_and_hex_code_to_not_found() {
     ] {
         let install = provider(code, "", stderr);
         assert_eq!(
-            install.install(&package, None),
+            install.install(&package, None, InstallScope::Unknown),
             Err(ProviderError::NotFound),
             "code={code:?} stderr={stderr:?}"
         );
 
         let update = provider(code, "", stderr);
         assert_eq!(
-            update.update(&package, None),
+            update.update(&package, None, InstallScope::Unknown),
             Err(ProviderError::NotFound),
             "code={code:?} stderr={stderr:?}"
         );
@@ -407,7 +408,11 @@ fn unexpected_hex_exit_code_is_a_typed_unavailable_error() {
     assert_unavailable(error, diagnostic);
 
     let error = expect_error(
-        provider(Some(TRANSIENT_HRESULT), "", diagnostic).install(&package, None),
+        provider(Some(TRANSIENT_HRESULT), "", diagnostic).install(
+            &package,
+            None,
+            InstallScope::Unknown,
+        ),
         "install with transient failure",
     );
     assert_refused(error, diagnostic);
@@ -533,7 +538,7 @@ fn an_elevated_user_scope_refusal_is_reported_as_permission_denied() {
     let package = winget_ref("jqlang.jq");
 
     let error = expect_error(
-        provider(Some(-1978335187), "", diagnostic).install(&package, None),
+        provider(Some(-1978335187), "", diagnostic).install(&package, None, InstallScope::Unknown),
         "install refused from an elevated context",
     );
     match error {

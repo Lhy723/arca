@@ -1,5 +1,6 @@
 use crate::package::{
-    AvailableUpdate, CatalogApp, CatalogDetails, InstalledInstance, PackageRef, ProviderKind,
+    AvailableUpdate, CatalogApp, CatalogDetails, InstallScope, InstalledInstance, PackageRef,
+    ProviderKind,
 };
 
 /// Result alias for provider operations.
@@ -96,14 +97,24 @@ pub trait PackageProvider {
     ///
     /// The caller must already hold explicit consent for this target and
     /// version; the provider never prompts or accepts agreements on its own.
-    fn install(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()>;
+    fn install(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()>;
 
     /// Updates an exact installed instance to `version`, or to the newest
     /// version the source offers when `version` is `None`.
-    fn update(&self, package: &PackageRef, version: Option<&str>) -> ProviderResult<()>;
+    fn update(
+        &self,
+        package: &PackageRef,
+        version: Option<&str>,
+        scope: InstallScope,
+    ) -> ProviderResult<()>;
 
     /// Removes an exact installed instance.
-    fn uninstall(&self, package: &PackageRef) -> ProviderResult<()>;
+    fn uninstall(&self, package: &PackageRef, scope: InstallScope) -> ProviderResult<()>;
 }
 
 #[cfg(test)]

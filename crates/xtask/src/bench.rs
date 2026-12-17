@@ -33,9 +33,9 @@ use std::time::Instant;
 use arca_storage::{CatalogCache, CatalogStore};
 
 use arca_core::{
-    AvailableUpdate, CanonicalKey, CatalogApp, CatalogDetails, IdentityRegistry, InstalledInstance,
-    PackageId, PackageProvider, PackageRef, ProviderCapabilities, ProviderError, ProviderHealth,
-    ProviderKind, ProviderResult, SourceId,
+    AvailableUpdate, CanonicalKey, CatalogApp, CatalogDetails, IdentityRegistry, InstallScope,
+    InstalledInstance, PackageId, PackageProvider, PackageRef, ProviderCapabilities, ProviderError,
+    ProviderHealth, ProviderKind, ProviderResult, SourceId,
 };
 
 const WINGET_PACKAGES: usize = 2400;
@@ -445,19 +445,29 @@ impl PackageProvider for FixtureProvider<'_> {
         Ok(Vec::new())
     }
 
-    fn install(&self, _package: &PackageRef, _version: Option<&str>) -> ProviderResult<()> {
+    fn install(
+        &self,
+        _package: &PackageRef,
+        _version: Option<&str>,
+        _scope: InstallScope,
+    ) -> ProviderResult<()> {
         Err(ProviderError::Unsupported {
             operation: "install",
         })
     }
 
-    fn update(&self, _package: &PackageRef, _version: Option<&str>) -> ProviderResult<()> {
+    fn update(
+        &self,
+        _package: &PackageRef,
+        _version: Option<&str>,
+        _scope: InstallScope,
+    ) -> ProviderResult<()> {
         Err(ProviderError::Unsupported {
             operation: "update",
         })
     }
 
-    fn uninstall(&self, _package: &PackageRef) -> ProviderResult<()> {
+    fn uninstall(&self, _package: &PackageRef, _scope: InstallScope) -> ProviderResult<()> {
         Err(ProviderError::Unsupported {
             operation: "uninstall",
         })
