@@ -86,13 +86,21 @@ impl Collection {
     }
 }
 
+/// Unknown fields are refused on purpose: a curated list must not gain a rating,
+/// a download count or any other unverifiable signal by a silent schema drift.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CollectionsFile {
     version: u32,
+    /// Provenance prose that travels with the data; it is never shown as a rank.
+    #[serde(default)]
+    #[allow(dead_code)]
+    note: Option<String>,
     collections: Vec<CollectionFile>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CollectionFile {
     id: String,
     title: String,
@@ -105,6 +113,7 @@ struct CollectionFile {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PackageFile {
     provider: String,
     source: String,
@@ -207,6 +216,34 @@ mod tests {
                 assert!(!package.name().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn a_collection_cannot_carry_an_invented_popularity_signal() {
+        let with_rating = r#"{
+            "version": 1,
+            "collections": [{
+                "id": "essentials",
+                "title": "Everyday essentials",
+                "description": "A starting set.",
+                "popularity": 9241,
+                "packages": [{
+                    "provider": "winget",
+                    "source": "winget",
+                    "id": "7zip.7zip",
+                    "name": "7-Zip",
+                    "downloads": 1200000
+                }]
+            }]
+        }"#;
+        let error = match serde_json::from_str::<CollectionsFile>(with_rating) {
+            Ok(_) => panic!("an unverifiable signal must not parse"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("unknown field"),
+            "expected a schema refusal, got {error}"
+        );
     }
 
     #[test]

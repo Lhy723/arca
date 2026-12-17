@@ -33,7 +33,7 @@ pub(crate) struct SourceStatus {
 }
 
 /// A source that failed while the other sources still answered.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct SourceFailure {
     pub(crate) label: &'static str,
     pub(crate) message: String,

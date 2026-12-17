@@ -85,6 +85,13 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | An EXE installer exists | **not verified** — `packaging/arca.iss` has never been compiled: this host has no Inno Setup, and installing one is a host change the maintainer has not authorized. The script says so and still produces the ZIP |
 | Installing and then removing Arca itself leaves nothing behind | **not verified** — needs either a signed package or a disposable machine; see `docs/decisions/0011-distribution-and-signing.md` |
 
+## Honest absence
+
+| Claim | Evidence |
+| --- | --- |
+| A failed search shows the cached snapshot and its age, never an empty list | **test** `shell.rs::a_failed_search_falls_back_to_the_cache_or_says_why` over `search_display`: with a cache the result carries `cached_at = 1_700_000_000` and the failing source stays listed; without one the failure names the source and its message; fresh results ignore the cache |
+| A curated collection cannot acquire a popularity signal by schema drift | **test** `crates/arca-storage/src/collections.rs::a_collection_cannot_carry_an_invented_popularity_signal`: the payload types refuse unknown fields (`deny_unknown_fields`), so a `popularity` or `downloads` key fails to parse; the bundled file carries its provenance prose in a `note` field that is never rendered as a rank |
+
 ## Ownership boundaries
 
 | Claim | Evidence |

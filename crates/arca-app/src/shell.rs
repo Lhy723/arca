@@ -354,6 +354,52 @@ impl CacheSpool {
     }
 }
 
+/// What a finished search should show.
+#[derive(Debug, PartialEq)]
+pub(crate) enum SearchDisplay {
+    /// Something to list, with the sources that could not be asked.
+    Results {
+        apps: Vec<CatalogApp>,
+        failures: Vec<crate::catalog::SourceFailure>,
+        cached_at: Option<u64>,
+    },
+    /// Nothing to list, and why.
+    Failed(String),
+}
+
+/// Decides what a finished search shows, including the offline fallback.
+///
+/// A failed search with nothing new to show falls back to the cached snapshot for
+/// the same query, and says how old it is; with no cache it reports the failure
+/// instead of an empty list that would look like "no such package".
+pub(crate) fn search_display(
+    outcome: crate::catalog::SearchOutcome,
+    cached: Option<arca_storage::CachedSearch>,
+) -> SearchDisplay {
+    if outcome.apps.is_empty() && !outcome.failures.is_empty() {
+        return match cached {
+            Some(cached) => SearchDisplay::Results {
+                apps: cached.apps,
+                failures: outcome.failures,
+                cached_at: Some(cached.observed_at_unix),
+            },
+            None => SearchDisplay::Failed(
+                outcome
+                    .failures
+                    .iter()
+                    .map(|failure| format!("{}: {}", failure.label, failure.message))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            ),
+        };
+    }
+    SearchDisplay::Results {
+        apps: outcome.apps,
+        failures: outcome.failures,
+        cached_at: None,
+    }
+}
+
 /// What the previewed plan was computed from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlanKey {
@@ -796,48 +842,34 @@ impl Shell {
                     return;
                 }
                 crate::diagnostics::record("search", started.elapsed().as_millis());
-                if outcome.apps.is_empty() && !outcome.failures.is_empty() {
-                    if let Some(cached) = shell.cache.cached_search(&outcome.query) {
-                        shell.item_sizes = catalog::item_sizes(cached.apps.len());
+                let cached = shell.cache.cached_search(&outcome.query);
+                let query = outcome.query.clone();
+                match search_display(outcome, cached) {
+                    SearchDisplay::Results {
+                        apps,
+                        failures,
+                        cached_at,
+                    } => {
+                        // Only a coherent, complete snapshot may replace the cache: a partial
+                        // result would silently drop the offerings of the failed sources.
+                        if cached_at.is_none() && failures.is_empty() && !apps.is_empty() {
+                            shell.cache.record_search(&query, now_unix(), &apps);
+                            shell.persist_cache(cx);
+                        }
+                        shell.item_sizes = catalog::item_sizes(apps.len());
                         shell.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         shell.catalog = Catalog::Ready {
-                            query: outcome.query,
-                            apps: cached.apps,
-                            failures: outcome.failures,
-                            cached_at: Some(cached.observed_at_unix),
+                            query,
+                            apps,
+                            failures,
+                            cached_at,
                         };
                         shell.refresh_visible();
                         shell.selected = None;
-                    } else {
-                        shell.catalog = Catalog::Failed {
-                            query: outcome.query,
-                            message: outcome
-                                .failures
-                                .iter()
-                                .map(|failure| format!("{}: {}", failure.label, failure.message))
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                        };
                     }
-                } else {
-                    shell.item_sizes = catalog::item_sizes(outcome.apps.len());
-                    shell.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                    // Only a coherent, complete snapshot may replace the cache: a partial
-                    // result would silently drop the offerings of the failed sources.
-                    if outcome.failures.is_empty() && !outcome.apps.is_empty() {
-                        shell
-                            .cache
-                            .record_search(&outcome.query, now_unix(), &outcome.apps);
-                        shell.persist_cache(cx);
+                    SearchDisplay::Failed(message) => {
+                        shell.catalog = Catalog::Failed { query, message };
                     }
-                    shell.catalog = Catalog::Ready {
-                        query: outcome.query,
-                        apps: outcome.apps,
-                        failures: outcome.failures,
-                        cached_at: None,
-                    };
-                    shell.refresh_visible();
-                    shell.selected = None;
                 }
                 cx.notify();
             });
@@ -5382,10 +5414,11 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{
-        CacheSpool, DetailOffer, EscapeAction, Language, LibraryFilter, PlanKey, Section, TaskTone,
-        Updates, advance_selection, curated_selection, detail_offer, escape_action, installed_in,
-        instance_visible, is_openable_url, lists_to_reload, setup_lines, shifted_window,
-        store_page_url, task_tone, uninstall_available,
+        CacheSpool, DetailOffer, EscapeAction, Language, LibraryFilter, PlanKey, SearchDisplay,
+        Section, TaskTone, Updates, advance_selection, curated_selection, detail_offer,
+        escape_action, installed_in, instance_visible, is_openable_url, lists_to_reload,
+        search_display, setup_lines, shifted_window, store_page_url, task_tone,
+        uninstall_available,
     };
     use arca_core::{
         InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
@@ -5459,6 +5492,94 @@ mod tests {
             .policy
             .exclude(UpdateTarget::of_ref(&instance(InstallScope::User).package));
         assert_ne!(first, excluded, "a policy change must not reuse the plan");
+    }
+
+    #[test]
+    fn a_failed_search_falls_back_to_the_cache_or_says_why() {
+        use crate::catalog::{SearchOutcome, SourceFailure};
+        use arca_core::{CatalogApp, PackageId, PackageRef, ProviderKind, SourceId};
+        use arca_storage::CachedSearch;
+
+        let app = || {
+            CatalogApp::new(
+                "Git",
+                vec![PackageRef::new(
+                    ProviderKind::Winget,
+                    SourceId::new("winget").expect("source"),
+                    PackageId::new("Git.Git").expect("id"),
+                )],
+            )
+            .expect("app")
+        };
+        let failure = || SourceFailure {
+            label: "WinGet",
+            message: "winget exited with Some(1)".to_owned(),
+        };
+
+        // Nothing new, but a snapshot of this query exists: show it, age included.
+        let cached = CachedSearch {
+            observed_at_unix: 1_700_000_000,
+            apps: vec![app()],
+        };
+        let display = search_display(
+            SearchOutcome {
+                query: "git".to_owned(),
+                apps: Vec::new(),
+                failures: vec![failure()],
+            },
+            Some(cached),
+        );
+        match display {
+            SearchDisplay::Results {
+                apps,
+                failures,
+                cached_at,
+            } => {
+                assert_eq!(apps.len(), 1);
+                assert_eq!(failures.len(), 1);
+                assert_eq!(cached_at, Some(1_700_000_000));
+            }
+            other => panic!("expected cached results, got {other:?}"),
+        }
+
+        // Nothing new and nothing cached: name the sources, never an empty list.
+        let display = search_display(
+            SearchOutcome {
+                query: "git".to_owned(),
+                apps: Vec::new(),
+                failures: vec![failure()],
+            },
+            None,
+        );
+        assert_eq!(
+            display,
+            SearchDisplay::Failed("WinGet: winget exited with Some(1)".to_owned())
+        );
+
+        // Fresh results are shown as they are, with no cache age attached.
+        let display = search_display(
+            SearchOutcome {
+                query: "git".to_owned(),
+                apps: vec![app()],
+                failures: Vec::new(),
+            },
+            Some(CachedSearch {
+                observed_at_unix: 1,
+                apps: vec![app(), app()],
+            }),
+        );
+        match display {
+            SearchDisplay::Results {
+                apps,
+                failures,
+                cached_at,
+            } => {
+                assert_eq!(apps.len(), 1);
+                assert!(failures.is_empty());
+                assert_eq!(cached_at, None);
+            }
+            other => panic!("expected fresh results, got {other:?}"),
+        }
     }
 
     #[test]
