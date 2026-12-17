@@ -119,6 +119,9 @@ fn write_notices(check_only: bool) -> Result<(), String> {
     let path = workspace_root().join(NOTICES_PATH);
     if check_only {
         let current = fs::read_to_string(&path).unwrap_or_default();
+        // A Windows runner checks the file out with CRLF while the document is
+        // written with LF, so the comparison must ignore line endings.
+        let current = current.replace("\r\n", "\n");
         if current != document {
             // Naming the first difference turns "stale" into something a CI log
             // can be acted on.

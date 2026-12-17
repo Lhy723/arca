@@ -554,9 +554,11 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             if available_cell == installed_cell {
                 continue;
             }
+            let name_cell = row.first().copied().unwrap_or_default().trim();
             updates.push(AvailableUpdate {
                 instance: InstalledInstance {
-                    display_name: None,
+                    display_name: (!name_cell.is_empty() && !is_truncated_cell(name_cell))
+                        .then(|| name_cell.to_owned()),
                     package: PackageRef::new(self.kind, self.source.clone(), id),
                     installed_version: installed_cell.to_owned(),
                     scope: InstallScope::Unknown,

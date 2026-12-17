@@ -14,8 +14,8 @@ use arca_core::{
     ClosedWindowMode, Consent, Decision, DiagnosticsReport, IdentityRegistry, InstallScope,
     InstalledInstance, JobReport, Language, MaintenanceWindow, MappingGroup, OperationKind,
     OperationRequest, Ownership, PackageRef, ProviderCapabilities, ProviderHealth, ProviderKind,
-    Selection, SourceKey, SourceReport, UpdateInteractions, UpdatePlan, UpdatePolicy, UpdateTarget,
-    select, update_plan,
+    Selection, SkipReason, SourceKey, SourceReport, UpdateInteractions, UpdatePlan, UpdatePolicy,
+    UpdateTarget, select, update_plan,
 };
 
 use arca_runtime::{AuditRecord, PassPaths};
@@ -3411,12 +3411,15 @@ impl Shell {
         }
         for row in rows {
             let update = &row.update;
+            // The header already says automatic installation is off, so the
+            // rows carry only reasons that are specific to them.
             let decision = match &row.decision {
-                Decision::Allowed { from, to, .. } => i18n::fill(
-                    self.t("ready to update automatically from {from} to {to}"),
-                    &[("from", from.as_str()), ("to", to.as_str())],
+                Decision::Allowed { .. } => Some(
+                    self.t("ready to update automatically once you turn installation on")
+                        .to_owned(),
                 ),
-                Decision::Skipped { reason, .. } => self.t(reason.message()).to_owned(),
+                Decision::Skipped { reason, .. } if *reason == SkipReason::Disabled => None,
+                Decision::Skipped { reason, .. } => Some(self.t(reason.message()).to_owned()),
             };
             list =
                 list.child(
@@ -3465,12 +3468,15 @@ impl Shell {
                                             update.instance.package.source
                                         ),
                                     ))
-                                    .child(
+                                    .child(if let Some(decision) = decision {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(decision),
-                                    ),
+                                            .child(decision)
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
                             )
                         })
                         .child({

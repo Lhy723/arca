@@ -408,6 +408,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             }
             "Ready · {version}" => "就绪 · {version}",
             "ready to update automatically from {from} to {to}" => "可从 {from} 自动更新到 {to}",
+            "ready to update automatically once you turn installation on" => {
+                "开启自动安装后可自动更新"
+            }
             "{count} cached search · inventory {state}" => "{count} 条缓存搜索 · 库存{state}",
             "{count} cached searches · inventory {state}" => "{count} 条缓存搜索 · 库存{state}",
             "install" => "安装",
