@@ -17,6 +17,9 @@ pub struct ProviderCapabilities {
     pub install: bool,
     pub update: bool,
     pub uninstall: bool,
+    /// Whether the manager can be asked for one exact version. Scoop cannot:
+    /// it installs whatever its bucket's manifest currently lists.
+    pub version_pinning: bool,
 }
 
 impl ProviderCapabilities {
@@ -29,6 +32,7 @@ impl ProviderCapabilities {
             list_installed: true,
             check_updates: true,
             install: false,
+            version_pinning: false,
             update: false,
             uninstall: false,
         }

@@ -1139,6 +1139,11 @@ impl Shell {
         i18n::tr(self.language, english)
     }
 
+    /// Translates a count's template, choosing the singular for one.
+    fn tn(&self, singular: &'static str, many: &'static str, count: usize) -> &'static str {
+        i18n::plural(self.language, singular, many, count)
+    }
+
     /// Translates one audit record's state, falling back to unknown values.
     fn task_state<'a>(&'a self, state: &'a str) -> &'a str {
         match state {
@@ -1234,12 +1239,15 @@ impl Shell {
         };
         let package = details.package.clone();
         let version = details.version.clone();
+        // The card promises the version the source offered, so the request asks
+        // for exactly that one — but only where the manager accepts a version.
+        // Scoop takes none, so its request stays unpinned and the card says the
+        // bucket decides when the command runs.
+        let pinned = arca_providers::declared_capabilities(package.provider).version_pinning;
         self.start_operation(
             OperationKind::Install,
             &package,
-            // The card promises the version the source offered, so the request
-            // asks for exactly that one rather than whatever it lists later.
-            version.clone(),
+            if pinned { version.clone() } else { None },
             InstallScope::Unknown,
             version,
             cx,
@@ -1355,7 +1363,7 @@ impl Shell {
         cx.notify();
         let already_running = self.t("Another Arca process is already running a pass.");
         let disabled = self.t("Automatic installation is off, so the pass recorded nothing.");
-        let ran_template = self.t("{planned} update(s) planned, {executed} executed (dry run).");
+        let ran_template = self.t("{planned} planned, {executed} executed (dry run).");
         let failed_template = self.t("Pass failed: {error}");
         let could_not_run_template = self.t("Pass could not run: {error}");
         let task = cx.background_executor().spawn(async move {
@@ -2437,26 +2445,30 @@ impl Shell {
                     cached_at,
                 } => {
                     if let Some(tag) = &self.tag {
+                        let packages = i18n::fill(
+                            self.tn("{count} package", "{count} packages", apps.len()),
+                            &[("count", &apps.len().to_string())],
+                        );
                         return i18n::fill(
                             t(
-                                "{source} · tag: {tag} · {count} packages · the tag comes from the package's own manifest",
+                                "{source} · tag: {tag} · {packages} · the tag comes from the package's own manifest",
                             ),
-                            &[
-                                ("source", &source),
-                                ("tag", tag),
-                                ("count", &apps.len().to_string()),
-                            ],
+                            &[("source", &source), ("tag", tag), ("packages", &packages)],
                         );
                     }
                     if let Some(title) = &self.curated {
+                        let packages = i18n::fill(
+                            self.tn("{count} package", "{count} packages", apps.len()),
+                            &[("count", &apps.len().to_string())],
+                        );
                         return i18n::fill(
                             t(
-                                "{source} · curated: {title} · {count} packages · editorial selection, not a popularity ranking{skipped}",
+                                "{source} · curated: {title} · {packages} · editorial selection, not a popularity ranking{skipped}",
                             ),
                             &[
                                 ("source", &source),
                                 ("title", title),
-                                ("count", &apps.len().to_string()),
+                                ("packages", &packages),
                                 ("skipped", self.curated_skipped.as_deref().unwrap_or("")),
                             ],
                         );
@@ -2465,7 +2477,11 @@ impl Shell {
                         String::new()
                     } else {
                         i18n::fill(
-                            t(" · {count} source(s) failed"),
+                            self.tn(
+                                " · {count} source failed",
+                                " · {count} sources failed",
+                                failures.len(),
+                            ),
                             &[("count", &failures.len().to_string())],
                         )
                     };
@@ -2476,7 +2492,11 @@ impl Shell {
                         )
                     });
                     i18n::fill(
-                        t("{count} results for \"{query}\"{unavailable}{cached}"),
+                        self.tn(
+                            "{count} result for \"{query}\"{unavailable}{cached}",
+                            "{count} results for \"{query}\"{unavailable}{cached}",
+                            apps.len(),
+                        ),
                         &[
                             ("count", &apps.len().to_string()),
                             ("query", query),
@@ -2507,7 +2527,11 @@ impl Shell {
                         String::new()
                     } else {
                         i18n::fill(
-                            t(" · {count} source(s) failed"),
+                            self.tn(
+                                " · {count} source failed",
+                                " · {count} sources failed",
+                                failures.len(),
+                            ),
                             &[("count", &failures.len().to_string())],
                         )
                     };
@@ -2519,7 +2543,11 @@ impl Shell {
                         format!("{visible}/{}", instances.len())
                     };
                     i18n::fill(
-                        t("{count} installed package(s){unavailable}{cached}"),
+                        self.tn(
+                            "{count} installed package{unavailable}{cached}",
+                            "{count} installed packages{unavailable}{cached}",
+                            instances.len(),
+                        ),
                         &[
                             ("count", &count),
                             ("unavailable", &unavailable),
@@ -2553,7 +2581,11 @@ impl Shell {
                         t("automatic installation off").to_owned()
                     };
                     i18n::fill(
-                        t("{count} updates reported · {automatic}"),
+                        self.tn(
+                            "{count} update reported · {automatic}",
+                            "{count} updates reported · {automatic}",
+                            rows.len(),
+                        ),
                         &[
                             ("count", &rows.len().to_string()),
                             ("automatic", &automatic),
@@ -2568,7 +2600,11 @@ impl Shell {
                 let records = match &self.tasks {
                     Tasks::Idle | Tasks::Loading => t("Reading maintenance records…").to_owned(),
                     Tasks::Ready(records) => i18n::fill(
-                        t("{count} recorded decision(s)"),
+                        self.tn(
+                            "{count} recorded decision",
+                            "{count} recorded decisions",
+                            records.len(),
+                        ),
                         &[("count", &records.len().to_string())],
                     ),
                     Tasks::Failed(message) => i18n::fill(
@@ -2789,7 +2825,11 @@ impl Shell {
             None
         } else {
             Some(i18n::fill(
-                self.t(" · {count} package(s) hidden: {sources} unavailable"),
+                self.tn(
+                    " · {count} hidden package: {sources} unavailable",
+                    " · {count} hidden packages: {sources} unavailable",
+                    collection.packages().len() - apps.len(),
+                ),
                 &[
                     (
                         "count",
@@ -2912,12 +2952,13 @@ impl Shell {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(collection.localized_title(self.language).to_owned()),
                             )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            .child(div().text_xs().text_color(theme.muted_foreground).child({
+                                let count = collection.packages().len();
                                 i18n::fill(
-                                    self.t("{count} package(s)"),
-                                    &[("count", &collection.packages().len().to_string())],
-                                ),
-                            )),
+                                    self.tn("{count} package", "{count} packages", count),
+                                    &[("count", &count.to_string())],
+                                )
+                            })),
                     )
                     .child(
                         div()
@@ -3422,8 +3463,10 @@ impl Shell {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(i18n::fill(
-                                self.t(
-                                    "{selected} update(s) eligible, {skipped} skipped by policy.",
+                                self.tn(
+                                    "{selected} update eligible, {skipped} skipped by policy.",
+                                    "{selected} updates eligible, {skipped} skipped by policy.",
+                                    selected,
                                 ),
                                 &[
                                     ("selected", &selected.to_string()),
@@ -4072,7 +4115,14 @@ impl Shell {
                         .child(i18n::fill(
                             self.t("Source {source} · {offer}"),
                             &[
-                                ("source", request.target.source.as_str()),
+                                (
+                                    "source",
+                                    &format!(
+                                        "{} · {}",
+                                        provider_label(self.language, request.target.provider),
+                                        request.target.source.as_str()
+                                    ),
+                                ),
                                 (
                                     "offer",
                                     // Removing takes no version: the source
@@ -4106,6 +4156,19 @@ impl Shell {
                                 .t("The exact command could not be built for this request.")
                                 .to_owned(),
                         }),
+                )
+                .when(
+                    request.version.is_none()
+                        && offered_version.is_some()
+                        && !arca_providers::declared_capabilities(request.target.provider)
+                            .version_pinning,
+                    |body| {
+                        body.child(
+                            div().text_xs().text_color(theme.muted_foreground).child(
+                                self.t("This manager installs whatever its source lists when the command runs; the version above is what it lists now."),
+                            ),
+                        )
+                    },
                 )
                 .child(
                     div()
@@ -4733,7 +4796,11 @@ impl Shell {
                         .gap_3()
                         .items_center()
                         .child(div().text_sm().child(i18n::fill(
-                            self.t("{count} cached search(es) · inventory {state}"),
+                            self.tn(
+                                "{count} cached search · inventory {state}",
+                                "{count} cached searches · inventory {state}",
+                                self.cache.search_count(),
+                            ),
                             &[
                                 ("count", &self.cache.search_count().to_string()),
                                 (
@@ -5083,8 +5150,16 @@ fn task_tone(state: &str) -> TaskTone {
 fn setup_lines(language: Language, label: &str, message: &str) -> Vec<String> {
     let mut lines = vec![message.to_owned()];
     for english in match label {
-        "WinGet" | "Store" => [
+        "WinGet" => [
             "Prerequisite: nothing to sign in to; App Installer itself ships from Microsoft.",
+            "What changes: the App Installer package is installed or repaired for this device.",
+            "Official step: open the Store page for product 9NBLGGH4NNS1 and choose Install.",
+        ],
+        // The Store is not a second manager to install: it is reached through
+        // the same App Installer, so its row says so rather than repeating
+        // the WinGet story under a different heading.
+        "Store" => [
+            "Prerequisite: App Installer, which Arca also uses to reach the Store.",
             "What changes: the App Installer package is installed or repaired for this device.",
             "Official step: open the Store page for product 9NBLGGH4NNS1 and choose Install.",
         ],
@@ -5865,6 +5940,7 @@ mod tests {
             install,
             update,
             uninstall: false,
+            version_pinning: false,
         }
     }
 

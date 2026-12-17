@@ -75,6 +75,7 @@ pub fn declared_capabilities(kind: ProviderKind) -> ProviderCapabilities {
             install: true,
             update: true,
             uninstall: true,
+            version_pinning: true,
             ..ProviderCapabilities::read_only()
         },
         ProviderKind::MsStore => ProviderCapabilities {
@@ -83,6 +84,7 @@ pub fn declared_capabilities(kind: ProviderKind) -> ProviderCapabilities {
             // `winget list --source msstore` reports nothing on the verified
             // host, which is also why updates and removals cannot be offered.
             install: true,
+            version_pinning: true,
             list_installed: false,
             check_updates: false,
             ..ProviderCapabilities::read_only()
@@ -92,6 +94,8 @@ pub fn declared_capabilities(kind: ProviderKind) -> ProviderCapabilities {
             install: true,
             update: false,
             uninstall: true,
+            // `scoop install` takes no version: the bucket's manifest decides.
+            version_pinning: false,
             ..ProviderCapabilities::read_only()
         },
     }
@@ -128,6 +132,28 @@ mod tests {
             version: None,
             scope: InstallScope::Unknown,
         }
+    }
+
+    /// A manager that cannot take a version must be asked for none, so the
+    /// consent card can still show the command it will run.
+    #[test]
+    fn only_winget_and_store_pin_a_version() {
+        assert!(declared_capabilities(ProviderKind::Winget).version_pinning);
+        assert!(declared_capabilities(ProviderKind::MsStore).version_pinning);
+        assert!(!declared_capabilities(ProviderKind::Scoop).version_pinning);
+
+        let unpinned = request(ProviderKind::Scoop, "main", "7zip");
+        assert_eq!(
+            preview_command(&unpinned).expect("scoop preview"),
+            "scoop install main/7zip"
+        );
+        let mut pinned = request(ProviderKind::Winget, "winget", "7zip.7zip");
+        pinned.version = Some("26.06".to_owned());
+        assert!(
+            preview_command(&pinned)
+                .expect("winget preview")
+                .contains("--version 26.06")
+        );
     }
 
     #[test]

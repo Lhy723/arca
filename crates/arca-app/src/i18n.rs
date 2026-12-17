@@ -113,7 +113,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Tags come from each package's own manifest. WinGet publishes them; the other sources do not." => {
                 "标签来自每个包自己的清单。WinGet 会发布标签，其他来源不会。"
             }
-            "{source} · tag: {tag} · {count} packages · the tag comes from the package's own manifest" => {
+            "{source} · tag: {tag} · {packages} · the tag comes from the package's own manifest" => {
                 "{source} · 标签：{tag} · {count} 个包 · 标签来自该包自己的清单"
             }
             "Editorial selections that reference exact, verified package ids. They are not popularity rankings." => {
@@ -223,6 +223,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Prerequisite: nothing to sign in to; App Installer itself ships from Microsoft." => {
                 "前提：无需登录；应用安装程序本身由 Microsoft 提供。"
             }
+            "Prerequisite: App Installer, which Arca also uses to reach the Store." => {
+                "前提：App Installer，Arca 也通过它访问 Store。"
+            }
             "What changes: the App Installer package is installed or repaired for this device." => {
                 "会改变什么：为本机安装或修复应用安装程序包。"
             }
@@ -285,7 +288,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "{} min ago" => "{} 分钟前",
             "{} h ago" => "{} 小时前",
             "{} d ago" => "{} 天前",
-            "{} cached search(es) · inventory {}" => "{} 条缓存搜索 · 库存{}",
+            "{} cached searches · inventory {}" => "{} 条缓存搜索 · 库存{}",
             "cached" => "已缓存",
             "not cached" => "未缓存",
             "inventory cached" => "库存已缓存",
@@ -296,7 +299,6 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "source(s) failed" => "个来源失败",
             "recorded decisions" => "条已记录决策",
             "packages" => "个包",
-            "package(s)" => "个包",
             "curated:" => "精选：",
             "automatic installation off" => "自动安装关闭",
             "automatic installation on" => "自动安装开启",
@@ -326,22 +328,31 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "broken" => "异常",
             "Searching \"{query}\"…" => "正在搜索“{query}”…",
             "Search for \"{query}\" failed: {message}" => "搜索“{query}”失败：{message}",
-            "{source} · curated: {title} · {count} packages · editorial selection, not a popularity ranking{skipped}" => {
+            "{source} · curated: {title} · {packages} · editorial selection, not a popularity ranking{skipped}" => {
                 "{source} · 精选：{title} · {count} 个包 · 编辑精选，并非热度排名{skipped}"
             }
-            " · {count} package(s) hidden: {sources} unavailable" => {
+            " · {count} hidden package: {sources} unavailable" => {
                 " · 已隐藏 {count} 个包：{sources} 不可用"
             }
-            " · {count} source(s) failed" => " · {count} 个来源失败",
+            " · {count} hidden packages: {sources} unavailable" => {
+                " · 已隐藏 {count} 个包：{sources} 不可用"
+            }
+            " · {count} source failed" => " · {count} 个来源失败",
+            " · {count} sources failed" => " · {count} 个来源失败",
             "{count} results for \"{query}\"{unavailable}{cached}" => {
+                "{count} 条结果：\"{query}\"{unavailable}{cached}"
+            }
+            "{count} result for \"{query}\"{unavailable}{cached}" => {
                 "{count} 条结果：\"{query}\"{unavailable}{cached}"
             }
             "{count} WinGet-attributed installations{cached}" => {
                 "{count} 个归属于 WinGet 的安装{cached}"
             }
             "automatic installation on · {window}" => "自动安装已开启 · {window}",
+            "{count} update reported · {automatic}" => "{count} 个更新 · {automatic}",
             "{count} updates reported · {automatic}" => "{count} 个更新 · {automatic}",
-            "{count} recorded decision(s)" => "{count} 条已记录决策",
+            "{count} recorded decision" => "{count} 条已记录决策",
+            "{count} recorded decisions" => "{count} 条已记录决策",
             "Running {kind} on {id}" => "正在对 {id} 执行 {kind}",
             "Running {kind} on {id}." => "正在对 {id} 执行 {kind}。",
             "{kind} {id}: {state}" => "{kind} {id}：{state}",
@@ -354,7 +365,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "user scope" => "用户范围",
             "machine scope" => "计算机范围",
             "scope unknown" => "范围未知",
-            "{count} package(s)" => "{count} 个包",
+            "{count} package" => "{count} 个包",
+            "{count} packages" => "{count} 个包",
             "not reported by the source" => "来源未报告",
             "follows the global priority" => "遵循全局优先级",
             "Install {id}?" => "安装 {id}？",
@@ -392,7 +404,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             }
             "Ready · {version}" => "就绪 · {version}",
             "ready to update automatically from {from} to {to}" => "可从 {from} 自动更新到 {to}",
-            "{count} cached search(es) · inventory {state}" => "{count} 条缓存搜索 · 库存{state}",
+            "{count} cached search · inventory {state}" => "{count} 条缓存搜索 · 库存{state}",
+            "{count} cached searches · inventory {state}" => "{count} 条缓存搜索 · 库存{state}",
             "install" => "安装",
             "update" => "更新",
             "uninstall" => "卸载",
@@ -407,7 +420,10 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Scheduled" => "计划",
             "Confirm" => "确认",
             "uninstall is not offered for this source" => "此来源不提供卸载",
-            "{count} installed package(s){unavailable}{cached}" => {
+            "{count} installed package{unavailable}{cached}" => {
+                "已安装 {count} 个软件包{unavailable}{cached}"
+            }
+            "{count} installed packages{unavailable}{cached}" => {
                 "已安装 {count} 个软件包{unavailable}{cached}"
             }
             "Check the task" => "检查任务",
@@ -447,12 +463,15 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "内置身份映射未能应用：{error}"
             }
             "Local identity mappings were not applied: {error}" => "本地身份映射未能应用：{error}",
-            "{planned} update(s) planned, {executed} executed (dry run)." => {
+            "{planned} planned, {executed} executed (dry run)." => {
                 "已计划 {planned} 个更新，已执行 {executed} 个（演练）。"
             }
             "Update check incomplete: {message}" => "更新检查不完整：{message}",
             "The exact command could not be built for this request." => {
                 "无法为该请求构造确切的命令。"
+            }
+            "This manager installs whatever its source lists when the command runs; the version above is what it lists now." => {
+                "这个管理器会安装命令运行那一刻来源列出的版本；上方的版本是它当前列出的。"
             }
             "Arca runs this command itself. This changes software on this device; the source's own checks still apply." => {
                 "该命令由 Arca 直接执行。这会更改本机软件；软件源自身的检查仍然适用。"
@@ -475,7 +494,10 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Arca — application store" => "Arca — 应用商店",
             "Diagnostics copied to the clipboard." => "诊断信息已复制到剪贴板。",
             "Update-all preview" => "全部更新预览",
-            "{selected} update(s) eligible, {skipped} skipped by policy." => {
+            "{selected} update eligible, {skipped} skipped by policy." => {
+                "有 {selected} 个更新符合条件，{skipped} 个被策略跳过。"
+            }
+            "{selected} updates eligible, {skipped} skipped by policy." => {
                 "有 {selected} 个更新符合条件，{skipped} 个被策略跳过。"
             }
             "This is a preview only; each update still needs its own confirmation." => {
@@ -499,6 +521,20 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
         text = text.replace(&format!("{{{key}}}"), value);
     }
     text
+}
+
+/// Selects the singular or plural template for a count.
+///
+/// English needs the distinction; Chinese does not, so both keys map to the
+/// same translation there. An untranslated plural falls back to its own
+/// English, which is why both variants must exist in the table.
+pub fn plural(
+    language: Language,
+    singular: &'static str,
+    many: &'static str,
+    count: usize,
+) -> &'static str {
+    tr(language, if count == 1 { singular } else { many })
 }
 
 #[cfg(test)]

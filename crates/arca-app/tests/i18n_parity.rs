@@ -189,6 +189,37 @@ fn shell_translation_keys() -> Vec<String> {
     keys
 }
 
+/// Extracts every `(singular, plural)` pair passed to `.tn("...", "...", n)` in
+/// `src/shell.rs`.
+fn shell_plural_pairs() -> Vec<(String, String)> {
+    let source = include_str!("../src/shell.rs");
+    let bytes = source.as_bytes();
+    let mut pairs = Vec::new();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        if &bytes[i..i + 4] == b".tn(" {
+            let mut j = i + 4;
+            skip_whitespace(source, &mut j);
+            let (singular, next) = parse_string_literal(source, j);
+            j = next;
+            skip_whitespace(source, &mut j);
+            assert_eq!(
+                bytes.get(j),
+                Some(&b','),
+                "expected a second template for the plural pair {singular:?}"
+            );
+            j += 1;
+            skip_whitespace(source, &mut j);
+            let (plural, next) = parse_string_literal(source, j);
+            pairs.push((singular, plural));
+            i = next;
+            continue;
+        }
+        i += 1;
+    }
+    pairs
+}
+
 /// Leaks a test key into a `'static` string so it can be passed to the
 /// `'static` translation API.
 fn static_key(key: &str) -> &'static str {
@@ -287,5 +318,63 @@ fn no_translation_is_empty() {
             !i18n::tr(Language::ZhCn, key_static).trim().is_empty(),
             "empty zh-CN rendering for key {key:?}"
         );
+    }
+}
+
+#[test]
+fn a_count_picks_the_singular_template_for_one() {
+    for language in arca_core::RELEASE_LANGUAGES {
+        let singular = static_key("{count} package");
+        let plural = static_key("{count} packages");
+        assert_eq!(
+            i18n::plural(language, singular, plural, 1),
+            if language == Language::ZhCn {
+                "{count} 个包"
+            } else {
+                "{count} package"
+            }
+        );
+        assert_eq!(
+            i18n::plural(language, singular, plural, 2),
+            if language == Language::ZhCn {
+                "{count} 个包"
+            } else {
+                "{count} packages"
+            }
+        );
+        assert_eq!(
+            i18n::plural(language, singular, plural, 0),
+            i18n::plural(language, singular, plural, 2),
+            "zero takes the plural, as English does"
+        );
+    }
+}
+
+#[test]
+fn every_plural_pair_is_translated() {
+    let entries = zh_table_entries();
+    let zh: std::collections::BTreeMap<&str, &str> = entries
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let pairs = shell_plural_pairs();
+    assert!(!pairs.is_empty(), "no .tn(singular, plural, n) pairs found");
+
+    for (singular, plural) in &pairs {
+        assert_ne!(
+            singular, plural,
+            "a plural pair repeats the same template {singular:?}"
+        );
+        for key in [singular, plural] {
+            assert!(
+                zh.contains_key(key.as_str()),
+                "plural template {key:?} is missing from the zh-CN table"
+            );
+            let translated = i18n::tr(Language::ZhCn, static_key(key));
+            assert!(
+                !translated.trim().is_empty(),
+                "empty zh-CN translation for {key:?}"
+            );
+        }
     }
 }
