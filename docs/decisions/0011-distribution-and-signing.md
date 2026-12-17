@@ -10,7 +10,16 @@ Alpha and preview releases ship as an **unsigned x64 EXE installer and a portabl
 What that changed here:
 
 - `scripts/package-release.ps1` builds `cargo build --release --locked -p arca-app`, stages `Arca.exe`, `LICENSE`, `README.md` and the dependency notices, writes `arca-<version>-x64-portable.zip`, and publishes `SHA256SUMS.txt` over every artifact it produced. When Inno Setup (`ISCC.exe`) is present it also compiles `packaging/arca.iss` into `arca-<version>-x64-setup.exe`; when it is absent it says so and still produces the ZIP, so a release is never blocked on a compiler the release machine lacks.
-- Host evidence (2026-12-17): the script produced `target/dist/arca-0.1.0-alpha.1-x64-portable.zip` (10 642 853 bytes) containing `Arca.exe` (30 766 080 bytes), `LICENSE`, `README.md` and `third-party-notices.md`, with `SHA256SUMS.txt` reading `b1479ba8cbccf7345bc2aa5b73098b3a1a9205733bf1007b98826c6fae585bcd  arca-0.1.0-alpha.1-x64-portable.zip`.
+- Host evidence (2026-12-17): the script produced
+  `target/dist/arca-0.1.0-alpha.1-x64-portable.zip` containing `Arca.exe`
+  (30 766 080 bytes at the first run), `LICENSE`, `README.md` and
+  `third-party-notices.md`. Two runs were recorded: the first pack after the
+  review fixes measured 10 642 853 bytes with
+  `b1479ba8cbccf7345bc2aa5b73098b3a1a9205733bf1007b98826c6fae585bcd`, and the
+  second after the tray, scope, cache-order and search-fallback work measured
+  10 646 465 bytes with
+  `d58891a60e8030869924f1bb59b05ae2eb52b83b5930b8ee9c6ac72136012f84`; the latter is
+  what `SHA256SUMS.txt` currently holds.
 - Not produced and explicitly unverified: the EXE installer. This host has no Inno Setup installation, and installing one would be a host configuration change the maintainer has not authorized. `packaging/arca.iss` is deliberately minimal for that reason and is recorded as unbuilt in `docs/verification.md`.
 - The MSIX route's remaining gap is unchanged: an unsigned package cannot be installed without the user accepting an integrity warning, and a self-signed certificate would need a trust-store change that this decision forbids. Installing, launching from the package and removing Arca itself therefore stay unverified.
 
