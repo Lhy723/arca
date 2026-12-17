@@ -2063,7 +2063,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(self.t("WinGet and Scoop install and remove software. Store support is read-only in this preview.")),
+                        .child(self.t("WinGet installs, updates and removes software. Scoop installs and removes. The Store installs only.")),
                 )
         });
 
