@@ -36,10 +36,12 @@ to a server: there is no account, no telemetry and no Arca-operated catalog.
 
 ## Status
 
-Early development build. WinGet community and Store search, details and inventory were verified
-against a real Windows 11 host; WinGet install/update/uninstall implement the exact argument
-vectors but have only been exercised on one authorized machine, and Store mutations are not
-implemented yet. The per-source capability matrix, with the evidence behind every row, is in
+Early development build. WinGet community, Store and Scoop search and details were verified
+against a real Windows 11 host; WinGet install/update/uninstall and one Scoop install/removal
+have been exercised on one authorized machine. The Microsoft Store adapter offers install
+through `winget --source msstore`; because the Store cannot report its installed packages here,
+Arca settles such a job as unverified instead of claiming success, and Store update and removal
+are not offered. The per-source capability matrix, with the evidence behind every row, is in
 [docs/SOURCES.md](docs/SOURCES.md); known gaps are listed in
 [docs/verification.md](docs/verification.md).
 

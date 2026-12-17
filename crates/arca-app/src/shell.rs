@@ -3880,6 +3880,12 @@ impl Shell {
                 if let Some(license) = &details.license {
                     content = content.child(meta_line(theme, self.t("License"), license.clone()));
                 }
+                if let Some(pricing) = &details.pricing {
+                    content = content.child(meta_line(theme, self.t("Pricing"), pricing.clone()));
+                }
+                if let Some(category) = &details.category {
+                    content = content.child(meta_line(theme, self.t("Category"), category.clone()));
+                }
                 if let Some(sha256) = details.installer_sha256.as_ref().filter(|_| advanced) {
                     content =
                         content.child(meta_line(theme, self.t("Installer SHA256"), sha256.clone()));
@@ -4011,7 +4017,12 @@ impl Shell {
             Detail::Ready {
                 details,
                 capabilities,
-            } => Some(self.render_detail_action(theme, Some(capabilities), Some(details), cx)),
+            } => Some(self.render_detail_action(
+                theme,
+                Some(capabilities),
+                Some(details.as_ref()),
+                cx,
+            )),
             _ => None,
         };
 
