@@ -17,6 +17,33 @@ pub enum TrayCommand {
     Quit,
 }
 
+/// The words the menu and the tooltip use, in the user's language.
+///
+/// The tray lives on its own thread and cannot read the shell, so the labels are
+/// handed over once, when the icon is created.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Labels {
+    pub open: &'static str,
+    pub quit: &'static str,
+    pub tooltip: &'static str,
+}
+
+impl Labels {
+    /// Labels for `language`, taken from the same table the window uses.
+    pub fn for_language(language: arca_core::Language) -> Self {
+        Self {
+            open: crate::i18n::tr(language, "Open Arca"),
+            quit: crate::i18n::tr(language, "Quit Arca"),
+            tooltip: crate::i18n::tr(language, "Arca — application store"),
+        }
+    }
+}
+
+/// Encodes a label for `AppendMenuW`, which takes UTF-16 and needs a NUL.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether closing the main window should hide it instead of quitting.
@@ -45,10 +72,13 @@ pub struct Tray {
 
 impl Tray {
     /// Creates the icon and returns the channel its menu reports through.
-    pub fn start(receiver_owner: &mut Option<Receiver<TrayCommand>>) -> std::io::Result<Self> {
+    pub fn start(
+        receiver_owner: &mut Option<Receiver<TrayCommand>>,
+        labels: Labels,
+    ) -> std::io::Result<Self> {
         let (sender, receiver) = channel();
         *receiver_owner = Some(receiver);
-        platform::start(sender)
+        platform::start(sender, labels)
     }
 }
 
@@ -69,6 +99,7 @@ mod platform {
     use std::sync::{LazyLock, Mutex};
     use std::thread;
 
+    use super::Labels;
     use super::Tray;
     use super::TrayCommand;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -94,6 +125,12 @@ mod platform {
     static SENDER: LazyLock<Mutex<Option<Sender<TrayCommand>>>> =
         LazyLock::new(|| Mutex::new(None));
 
+    /// The words for the menu, handed over once by `start`. The window procedure
+    /// reads them under the same lock that keeps their buffers alive while the
+    /// menu is being built.
+    static LABELS: LazyLock<Mutex<Labels>> =
+        LazyLock::new(|| Mutex::new(Labels::for_language(arca_core::Language::En)));
+
     fn notify(command: TrayCommand) {
         if let Ok(guard) = SENDER.lock()
             && let Some(sender) = guard.as_ref()
@@ -118,8 +155,26 @@ mod platform {
                     // handler, and the window handle came from CreateWindowEx.
                     unsafe {
                         let menu = CreatePopupMenu().unwrap_or_default();
-                        let _ = AppendMenuW(menu, MF_STRING, COMMAND_OPEN, w!("Open Arca"));
-                        let _ = AppendMenuW(menu, MF_STRING, COMMAND_QUIT, w!("Quit Arca"));
+                        // The guard must outlive both AppendMenuW calls: they
+                        // borrow the UTF-16 buffers it owns.
+                        let labels = LABELS
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .clone();
+                        let open = super::wide(labels.open);
+                        let quit = super::wide(labels.quit);
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            COMMAND_OPEN,
+                            windows::core::PCWSTR(open.as_ptr()),
+                        );
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            COMMAND_QUIT,
+                            windows::core::PCWSTR(quit.as_ptr()),
+                        );
                         let _ = SetForegroundWindow(window);
                         let _ =
                             TrackPopupMenu(menu, Default::default(), 0, 0, Some(0), window, None);
@@ -156,7 +211,10 @@ mod platform {
         }
     }
 
-    pub(super) fn start(sender: Sender<TrayCommand>) -> std::io::Result<Tray> {
+    pub(super) fn start(sender: Sender<TrayCommand>, labels: Labels) -> std::io::Result<Tray> {
+        *LABELS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = labels;
         // A poisoned lock only means another thread panicked while holding it;
         // the sender slot itself is still a plain `Option<Sender>`, so the tray
         // can be handed over rather than taking the process down with it.
@@ -227,7 +285,10 @@ mod platform {
                 hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
                 ..Default::default()
             };
-            let tooltip = "Arca — application store";
+            let tooltip = LABELS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .tooltip;
             for (index, unit) in tooltip.encode_utf16().take(127).enumerate() {
                 data.szTip[index] = unit;
             }
@@ -313,7 +374,10 @@ mod platform {
     use super::Tray;
     use super::TrayCommand;
 
-    pub(super) fn start(_sender: Sender<TrayCommand>) -> std::io::Result<Tray> {
+    pub(super) fn start(
+        _sender: Sender<TrayCommand>,
+        _labels: super::Labels,
+    ) -> std::io::Result<Tray> {
         Err(std::io::Error::other(
             "the notification area is only implemented on Windows",
         ))
@@ -323,5 +387,34 @@ mod platform {
 
     pub(super) fn show_main_window(_show: bool) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Labels;
+
+    #[test]
+    fn the_menu_speaks_the_language_the_icon_was_started_in() {
+        let english = Labels::for_language(arca_core::Language::En);
+        assert_eq!(english.open, "Open Arca");
+        assert_eq!(english.quit, "Quit Arca");
+        assert_eq!(english.tooltip, "Arca — application store");
+
+        let chinese = Labels::for_language(arca_core::Language::ZhCn);
+        assert_eq!(chinese.open, "打开 Arca");
+        assert_eq!(chinese.quit, "退出 Arca");
+        assert_eq!(chinese.tooltip, "Arca — 应用商店");
+    }
+
+    #[test]
+    fn a_label_is_encoded_as_nul_terminated_utf16() {
+        let encoded = super::wide("退出 Arca");
+        assert_eq!(encoded.last(), Some(&0));
+        assert_eq!(
+            encoded.len(),
+            "退出 Arca".encode_utf16().count() + 1,
+            "one NUL past the text, nothing else"
+        );
     }
 }

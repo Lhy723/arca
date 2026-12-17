@@ -311,6 +311,58 @@ enum Library {
     },
 }
 
+/// Coalesces cache saves so the newest snapshot is the one that lands.
+///
+/// A save is asynchronous while the snapshot it carries is not: without this,
+/// two overlapping saves can rename in the order they started and leave an older
+/// catalog on disk. The spool keeps exactly one writer running and always hands
+/// it the most recent snapshot.
+#[derive(Debug, Default)]
+pub(crate) struct CacheSpool {
+    pending: std::sync::Mutex<Option<CatalogCache>>,
+    writing: std::sync::atomic::AtomicBool,
+}
+
+impl CacheSpool {
+    /// Stores `cache` and reports whether the caller must start a writer.
+    pub(crate) fn queue(&self, cache: CatalogCache) -> bool {
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cache);
+        !self.writing.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Takes the newest snapshot, if there is one to write.
+    pub(crate) fn take(&self) -> Option<CatalogCache> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    /// Ends a writer and reports whether a snapshot arrived while it ran.
+    pub(crate) fn finish(&self) -> bool {
+        self.writing
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        pending && !self.writing.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// What the previewed plan was computed from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlanKey {
+    instances: usize,
+    updates: usize,
+    minute: u16,
+    policy: UpdatePolicy,
+}
+
 pub(crate) struct Shell {
     section: Section,
     collapsed: bool,
@@ -373,6 +425,11 @@ pub(crate) struct Shell {
     cache: CatalogCache,
     /// Where the cache is written; `None` when no local app data directory exists.
     cache_store: Option<CatalogStore>,
+    /// Keeps cache writes in order and drops superseded snapshots.
+    cache_spool: std::sync::Arc<CacheSpool>,
+    /// The previewed update plan, rebuilt only when one of its inputs changes:
+    /// a frame must not walk and clone every update row again.
+    plan_cache: std::cell::RefCell<Option<(PlanKey, UpdatePlan)>>,
     preference_store: Option<PreferenceStore>,
     /// Why the cache could not be loaded or cannot be persisted.
     cache_warning: Option<String>,
@@ -567,6 +624,8 @@ impl Shell {
             preference_warning,
             cache,
             cache_store,
+            cache_spool: std::sync::Arc::new(CacheSpool::default()),
+            plan_cache: std::cell::RefCell::new(None),
             preference_store,
             cache_warning,
             updates_warning: None,
@@ -1432,7 +1491,10 @@ impl Shell {
             return;
         }
         let mut receiver = None;
-        match Tray::start(&mut receiver) {
+        match Tray::start(
+            &mut receiver,
+            crate::tray::Labels::for_language(self.language),
+        ) {
             Ok(tray) => {
                 self.tray = Some(tray);
                 self.settings_note = Some(
@@ -2157,14 +2219,7 @@ impl Shell {
     /// Drops every cached search and inventory snapshot from memory and disk.
     fn clear_cache(&mut self, cx: &mut Context<Self>) {
         self.cache = CatalogCache::default();
-        if let Some(store) = self.cache_store.clone() {
-            let cache = self.cache.clone();
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = store.save(&cache);
-                })
-                .detach();
-        }
+        self.persist_cache(cx);
         self.settings_note = Some(self.t("Offline cache cleared.").to_owned());
         cx.notify();
     }
@@ -2270,24 +2325,48 @@ impl Shell {
         let Updates::Ready(rows) = &self.updates else {
             return None;
         };
+        let key = PlanKey {
+            instances: instances.len(),
+            updates: rows.len(),
+            minute: clock::minute_of_day(),
+            policy: self.preferences.update_policy().clone(),
+        };
+        if let Some((cached, plan)) = self.plan_cache.borrow().as_ref()
+            && *cached == key
+        {
+            return Some(plan.clone());
+        }
         let updates: Vec<AvailableUpdate> = rows.iter().map(|row| row.update.clone()).collect();
-        Some(update_plan::plan(
+        let plan = update_plan::plan(
             self.preferences.update_policy(),
             instances,
             &updates,
-            u32::from(clock::minute_of_day()),
+            u32::from(key.minute),
             &[],
-        ))
+        );
+        *self.plan_cache.borrow_mut() = Some((key, plan.clone()));
+        Some(plan)
     }
 
     fn persist_cache(&self, cx: &mut Context<Self>) {
         let Some(store) = self.cache_store.clone() else {
             return;
         };
-        let cache = self.cache.clone();
+        if !self.cache_spool.queue(self.cache.clone()) {
+            // A writer is already running and will pick this snapshot up.
+            return;
+        }
+        let spool = self.cache_spool.clone();
         cx.background_executor()
             .spawn(async move {
-                let _ = store.save(&cache);
+                loop {
+                    while let Some(cache) = spool.take() {
+                        let _ = store.save(&cache);
+                    }
+                    if !spool.finish() {
+                        break;
+                    }
+                }
             })
             .detach();
     }
@@ -5303,8 +5382,8 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::{
-        DetailOffer, EscapeAction, Language, LibraryFilter, Section, TaskTone, Updates,
-        advance_selection, curated_selection, detail_offer, escape_action, installed_in,
+        CacheSpool, DetailOffer, EscapeAction, Language, LibraryFilter, PlanKey, Section, TaskTone,
+        Updates, advance_selection, curated_selection, detail_offer, escape_action, installed_in,
         instance_visible, is_openable_url, lists_to_reload, setup_lines, shifted_window,
         store_page_url, task_tone, uninstall_available,
     };
@@ -5312,6 +5391,7 @@ mod tests {
         InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
         ProviderKind, SourceId, UpdatePolicy, UpdateTarget,
     };
+    use arca_storage::CatalogCache;
 
     fn instance(scope: InstallScope) -> InstalledInstance {
         InstalledInstance {
@@ -5349,6 +5429,64 @@ mod tests {
         assert!(super::instance_matches_query(&instance, "git"));
         assert!(super::instance_matches_query(&instance, "GIT.GIT"));
         assert!(!super::instance_matches_query(&instance, "ripgrep"));
+    }
+
+    #[test]
+    fn a_plan_is_only_rebuilt_when_its_inputs_move() {
+        let policy = UpdatePolicy::default();
+        let first = PlanKey {
+            instances: 3,
+            updates: 2,
+            minute: 600,
+            policy: policy.clone(),
+        };
+        assert_eq!(
+            first.clone(),
+            PlanKey {
+                instances: 3,
+                updates: 2,
+                minute: 600,
+                policy: policy.clone()
+            },
+            "the same state must reuse the cached plan"
+        );
+        let mut ticked = first.clone();
+        ticked.minute += 1;
+        assert_ne!(first, ticked, "a new minute re-evaluates the windows");
+        let mut excluded = first.clone();
+        excluded.policy = UpdatePolicy::default();
+        excluded
+            .policy
+            .exclude(UpdateTarget::of_ref(&instance(InstallScope::User).package));
+        assert_ne!(first, excluded, "a policy change must not reuse the plan");
+    }
+
+    #[test]
+    fn the_newest_cache_snapshot_is_the_one_a_writer_saves() {
+        let spool = CacheSpool::default();
+        let mut older = CatalogCache::default();
+        older.record_search("older", 1, &[]);
+        let mut newer = CatalogCache::default();
+        newer.record_search("newer", 2, &[]);
+
+        assert!(spool.queue(older), "the first save must start a writer");
+        assert!(
+            !spool.queue(newer),
+            "a second save must not start a second writer"
+        );
+
+        let saved = spool.take().expect("one snapshot is waiting");
+        assert_eq!(saved.search_count(), 1, "only the newest survives");
+        assert!(saved.cached_search("newer").is_some());
+        assert!(
+            saved.cached_search("older").is_none(),
+            "the superseded snapshot must never be the one written"
+        );
+        assert!(spool.take().is_none(), "the superseded snapshot is gone");
+        assert!(
+            !spool.finish(),
+            "with nothing queued the writer stops instead of spinning"
+        );
     }
 
     #[test]

@@ -469,6 +469,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
                 "复制的报告包含来源健康、任务、计数和警告。用户配置路径已脱敏，不会包含命令行或令牌。"
             }
             "Copy diagnostics" => "复制诊断信息",
+            "Open Arca" => "打开 Arca",
+            "Quit Arca" => "退出 Arca",
+            "Arca — application store" => "Arca — 应用商店",
             "Diagnostics copied to the clipboard." => "诊断信息已复制到剪贴板。",
             "Update-all preview" => "全部更新预览",
             "{selected} update(s) eligible, {skipped} skipped by policy." => {

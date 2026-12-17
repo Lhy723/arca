@@ -72,6 +72,8 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Preferences, mappings and cache are versioned and readable forward | **test** `preferences.rs::version_one_preferences_still_load_with_factory_policy`, legacy `closed_window` codes, `mappings.rs::unsupported_version_is_rejected`, `catalog_cache.rs::newer_schema_is_rejected_and_file_is_preserved` |
 | Corrupt files are reported and left untouched | **test** `preferences.rs::corrupt_file_is_reported_and_left_intact`, `invalid_update_window_is_reported_as_corrupt` |
 | Writes are atomic and bounded | **test** `preferences.rs` save/load round-trip tests and `catalog_cache.rs` round-trip write through `atomic::write_atomic` (temp file then rename); reads are capped by `atomic::read_capped` and `preferences.rs::an_oversized_preferences_file_is_refused_without_being_read` proves a 64 KiB+1 file is refused with the file left intact. Writes are not capped on the write side: the content is Arca's own bounded structure, not provider data |
+| Cache writes land in the order they were made | **test** `shell.rs::the_newest_cache_snapshot_is_the_one_a_writer_saves`: one writer runs at a time through `CacheSpool`, a snapshot queued while it saves is handed to the same writer, and the superseded snapshot is never the one written |
+| The Tasks page does not re-plan every update on every frame | **test** `shell.rs::a_plan_is_only_rebuilt_when_its_inputs_move`: the previewed plan is reused until the instance count, the update count, the minute of day or the policy changes |
 | User overrides survive a cache refresh | **test** `mappings.rs::round_trip_preserves_groups` (writes, reloads and resets overrides) |
 
 ## The release pack
@@ -90,6 +92,13 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Diagnostics redact user paths wherever they appear | **test** `report.rs::redaction_scans_embedded_paths_and_variants`, `redact_rewrites_all_path_like_fields` |
 | Reports and audit text are bounded | **test** `report.rs` caps tests; audit records store redacted provider messages |
 | No telemetry or upload | Code review: no network client in the app; diagnostics are copied to the clipboard on request only |
+
+## Language
+
+| Claim | Evidence |
+| --- | --- |
+| Every interface sentence is translated, and the notification area speaks the language the app started in | **test** `i18n_parity` (every key used by the shell has a translation, tables stay in parity, no translation is blank), `tray.rs::the_menu_speaks_the_language_the_icon_was_started_in`, `a_label_is_encoded_as_nul_terminated_utf16`; the tray used to hardcode `Open Arca`, `Quit Arca` and the tooltip, and now takes `tray::Labels::for_language(language)` from `crates/arca-app/src/shell.rs:1494` |
+| A diagnostic detail may stay English, and says so | Provider refusals, storage errors and mapping-apply failures are embedded verbatim in a sentence the interface translates (`Identity mappings were not fully applied: {warning}`, `WinGet is unavailable: {reason}`). Translating library error text would mean translating error codes into prose that drifts from the source, so the boundary is: interface sentences are localized, embedded diagnostics are not, and no screen shows a bare diagnostic without a translated sentence around it |
 
 ## Sources and Windows configurations
 
