@@ -2063,7 +2063,7 @@ impl Shell {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(self.t("WinGet and Scoop change software. Store is read-only.")),
+                        .child(self.t("WinGet and Scoop install and remove software. Store support is read-only in this preview.")),
                 )
         });
 
@@ -3000,7 +3000,8 @@ impl Shell {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(collection.localized_description(self.language).to_owned()),
-                    ),
+                    )
+                    .child(collection_names(self.language, collection, theme)),
             );
         }
         content.into_any_element()
@@ -4447,34 +4448,43 @@ impl Shell {
                                 self.t("Arca installs from the first eligible source below. Updates and uninstalls always use the source that owns the installation."),
                             ),
                     );
+                let priority_len = priority.len();
                 for (index, source) in priority.iter().enumerate() {
-                    panel = panel.child(
-                        h_flex()
-                            .w_full()
-                            .max_w(px(640.))
-                            .gap_3()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(24.))
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{}", index + 1)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .gap_1()
-                                    .child(div().text_sm().child(provider_label(self.language, source.provider())))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(source.source().to_string()),
-                                    ),
-                            )
-                            .child(
-                                Button::new(format!("priority-up-{index}"))
+                    panel =
+                        panel.child(
+                            h_flex()
+                                .w_full()
+                                .max_w(px(640.))
+                                .gap_3()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w(px(24.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("{}", index + 1)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .gap_1()
+                                        .child(div().text_sm().child(provider_label(
+                                            self.language,
+                                            source.provider(),
+                                        )))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(source.source().to_string()),
+                                        ),
+                                )
+                                // The first row has nowhere to go up and the last
+                                // nowhere to go down, so those buttons are not drawn.
+                                .child(if index == 0 {
+                                    div().w(px(56.)).into_any_element()
+                                } else {
+                                    Button::new(format!("priority-up-{index}"))
                                     .ghost()
                                     .small()
                                     .label(self.t("Up"))
@@ -4485,10 +4495,13 @@ impl Shell {
                                               cx: &mut Context<Shell>| {
                                             this.move_source_priority(index, -1, cx);
                                         },
-                                    )),
-                            )
-                            .child(
-                                Button::new(format!("priority-down-{index}"))
+                                    ))
+                                    .into_any_element()
+                                })
+                                .child(if index + 1 == priority_len {
+                                    div().w(px(56.)).into_any_element()
+                                } else {
+                                    Button::new(format!("priority-down-{index}"))
                                     .ghost()
                                     .small()
                                     .label(self.t("Down"))
@@ -4499,9 +4512,10 @@ impl Shell {
                                               cx: &mut Context<Shell>| {
                                             this.move_source_priority(index, 1, cx);
                                         },
-                                    )),
-                            ),
-                    );
+                                    ))
+                                    .into_any_element()
+                                }),
+                        );
                 }
                 let policy = self.preferences.update_policy();
                 let window = policy.window();
@@ -4518,7 +4532,7 @@ impl Shell {
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(
-                            self.t("Automatic installation is off until you turn it on. Arca only updates software it observed a manager owning, inside the maintenance window, and skips anything needing a prompt, new terms or a running app."),
+                            self.t("Automatic installation is off until you turn it on. Arca only updates software whose owning manager it has observed, inside the maintenance window, and skips anything that needs a prompt, new terms or a running app."),
                         ),
                 );
                 panel = panel.child(
@@ -4570,30 +4584,38 @@ impl Shell {
                                     },
                                 )),
                         )
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            i18n::fill(
-                                self.t("Window {start}–{end} · {count} exact exclusions"),
-                                &[
-                                    (
-                                        "start",
-                                        &format!(
-                                            "{:02}:{:02}",
-                                            window.start_minute() / 60,
-                                            window.start_minute() % 60
-                                        ),
+                        .child(div().text_xs().text_color(theme.muted_foreground).child({
+                            let excluded = policy.exclusions().count();
+                            let start = format!(
+                                "{:02}:{:02}",
+                                window.start_minute() / 60,
+                                window.start_minute() % 60
+                            );
+                            let end = format!(
+                                "{:02}:{:02}",
+                                window.end_minute() / 60,
+                                window.end_minute() % 60
+                            );
+                            if excluded == 0 {
+                                i18n::fill(
+                                    self.t("Window {start}–{end} · nothing excluded"),
+                                    &[("start", &start), ("end", &end)],
+                                )
+                            } else {
+                                i18n::fill(
+                                    self.tn(
+                                        "Window {start}–{end} · {count} excluded package",
+                                        "Window {start}–{end} · {count} excluded packages",
+                                        excluded,
                                     ),
-                                    (
-                                        "end",
-                                        &format!(
-                                            "{:02}:{:02}",
-                                            window.end_minute() / 60,
-                                            window.end_minute() % 60
-                                        ),
-                                    ),
-                                    ("count", &policy.exclusions().count().to_string()),
-                                ],
-                            ),
-                        )),
+                                    &[
+                                        ("start", &start),
+                                        ("end", &end),
+                                        ("count", &excluded.to_string()),
+                                    ],
+                                )
+                            }
+                        })),
                 );
                 panel = panel.child(
                     div()
@@ -4608,7 +4630,7 @@ impl Shell {
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(
-                            self.t("Arca uses the managers already installed on this device. It never installs or repairs one silently: the official steps below are yours to run."),
+                            self.t("Arca uses the managers already on this device and never installs or repairs one on its own. When a manager is missing, its official steps appear here for you to run."),
                         ),
                 );
                 let statuses: Vec<(String, String, Vec<String>, Option<String>)> =
@@ -5325,6 +5347,55 @@ fn mapping_group_row(
                 .child(members),
         )
 }
+
+/// The packages a curated collection references, named so the card says what it
+/// actually contains instead of only how many entries it has.
+fn collection_names(
+    language: Language,
+    collection: &crate::shell::Collection,
+    theme: &Theme,
+) -> AnyElement {
+    let mut row = h_flex().flex_wrap().gap_2().pt_1();
+    for entry in collection.packages().iter().take(SHOWN_COLLECTION_PACKAGES) {
+        row = row.child(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded(px(6.))
+                .bg(theme.secondary.opacity(0.5))
+                .child(div().text_xs().child(entry.name().to_owned()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(provider_label(language, entry.package().provider)),
+                ),
+        );
+    }
+    let hidden = collection
+        .packages()
+        .len()
+        .saturating_sub(SHOWN_COLLECTION_PACKAGES);
+    if hidden > 0 {
+        row = row.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .px_2()
+                .py_1()
+                .child(i18n::fill(
+                    i18n::tr(language, "+{count} more"),
+                    &[("count", &hidden.to_string())],
+                )),
+        );
+    }
+    row.into_any_element()
+}
+
+/// How many package names a collection card spells out before it counts the rest.
+const SHOWN_COLLECTION_PACKAGES: usize = 6;
 
 fn provider_label(language: Language, provider: ProviderKind) -> &'static str {
     i18n::tr(

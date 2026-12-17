@@ -196,8 +196,8 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "WinGet does not report reliable progress here; the result is reconciled against installed state when it finishes." => {
                 "WinGet 在此无法报告可靠进度；完成后会依据已安装状态进行核对。"
             }
-            "WinGet and Scoop change software. Store is read-only." => {
-                "WinGet 与 Scoop 可更改软件。商店只读。"
+            "WinGet and Scoop install and remove software. Store support is read-only in this preview." => {
+                "WinGet 与 Scoop 可安装和移除软件。本预览版对应用商店仅提供只读支持。"
             }
             "Search WinGet, Store and Scoop…" => "搜索 WinGet、应用商店与 Scoop…",
             "Search WinGet community, Microsoft Store and Scoop. Results are read-only observations; nothing is installed." => {
@@ -279,8 +279,12 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Saved to {}. Source priority and the automatic-update policy save immediately." => {
                 "已保存到 {}。来源优先级与自动更新策略会立即保存。"
             }
-            "Window {:02}:{:02}–{:02}:{:02} · {} exact exclusions" => {
-                "时间窗 {:02}:{:02}–{:02}:{:02} · {} 个精确排除项"
+            "Window {start}–{end} · nothing excluded" => "时间窗 {start}–{end} · 无排除项",
+            "Window {start}–{end} · {count} excluded package" => {
+                "时间窗 {start}–{end} · {count} 个排除的软件包"
+            }
+            "Window {start}–{end} · {count} excluded packages" => {
+                "时间窗 {start}–{end} · {count} 个排除的软件包"
             }
             "Source {} · {}" => "来源 {} · {}",
             " · offline: observed {}" => " · 离线：观测于 {}",
@@ -393,10 +397,10 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Arca installs from the first eligible source below. Updates and uninstalls always use the source that owns the installation." => {
                 "Arca 从下方第一个可用来源安装。更新与卸载始终使用拥有该安装的来源。"
             }
-            "Automatic installation is off until you turn it on. Arca only updates software it observed a manager owning, inside the maintenance window, and skips anything needing a prompt, new terms or a running app." => {
+            "Automatic installation is off until you turn it on. Arca only updates software whose owning manager it has observed, inside the maintenance window, and skips anything that needs a prompt, new terms or a running app." => {
                 "自动安装默认关闭。Arca 只在维护时间窗内更新它观测到由某个管理器拥有的软件，并跳过需要交互、新条款或需先关闭应用的项。"
             }
-            "Arca uses the managers already installed on this device. It never installs or repairs one silently: the official steps below are yours to run." => {
+            "Arca uses the managers already on this device and never installs or repairs one on its own. When a manager is missing, its official steps appear here for you to run." => {
                 "Arca 使用本机已安装的包管理器，绝不静默安装或修复：下方为官方步骤，由你自行执行。"
             }
             "Window {start}–{end} · {count} exact exclusions" => {

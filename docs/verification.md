@@ -104,6 +104,15 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | An icon that cannot be read costs one lookup, not one per frame | **test** `icon_cache.rs::a_batch_that_produced_nothing_marks_the_names_answered` and `a_known_name_is_not_asked_for_twice`: a name with no icon is remembered as answered, and a pending name is never queued twice |
 | A malformed `DisplayIcon` value cannot point somewhere invented | **test** `icons.rs::a_relative_or_empty_value_is_refused`, `a_comma_inside_a_path_is_not_an_index`, `an_unquoted_value_may_still_carry_an_index` |
 
+## Source health and the Discover page
+
+| Claim | Evidence |
+| --- | --- |
+| A probe the machine had to kill is asked again before the source is called broken | **test** `winget.rs::a_probe_that_was_killed_is_asked_again_before_it_is_called_broken` (two waits, the second longer) and `a_probe_that_never_answers_names_the_wait_it_gave_up_on`; **host** the Library header reads `WinGet 1.30.320 · Store 1.30.320 · Scoop 0.6.0 · 103 installed packages` where an earlier build read `WinGet broken` |
+| The Store version is the App Installer version both WinGet sources run through, not a second number | **test** `winget.rs::msstore_offers_installing_and_refuses_the_rest` keeps the Store's capability set distinct; **host** both rows read `1.30.320` because both go through the same App Installer |
+| A collection card says which packages it references | **test** `shell.rs::a_curated_collection_hides_what_its_source_cannot_offer_here`; **host** `docs/screenshots/discover.png` shows chips under each card and the page now fills most of the window |
+| Settings does not offer a move that cannot happen, and says "nothing excluded" when nothing is | **host** `docs/screenshots/settings.png`: the first priority row has no Up button and the last no Down button, and the window line reads `Window 03:00–05:00 · nothing excluded` |
+
 ## Ownership boundaries
 
 | Claim | Evidence |
