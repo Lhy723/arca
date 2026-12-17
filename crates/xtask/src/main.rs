@@ -120,8 +120,24 @@ fn write_notices(check_only: bool) -> Result<(), String> {
     if check_only {
         let current = fs::read_to_string(&path).unwrap_or_default();
         if current != document {
+            // Naming the first difference turns "stale" into something a CI log
+            // can be acted on.
+            let difference = current
+                .lines()
+                .zip(document.lines())
+                .find(|(have, want)| have != want)
+                .map(|(have, want)| {
+                    format!("first difference: committed `{have}`, generated `{want}`")
+                })
+                .unwrap_or_else(|| {
+                    format!(
+                        "committed {} line(s), generated {} line(s)",
+                        current.lines().count(),
+                        document.lines().count()
+                    )
+                });
             return Err(format!(
-                "{NOTICES_PATH} is stale; run `cargo run -p xtask -- notices`"
+                "{NOTICES_PATH} is stale ({difference}); run `cargo run -p xtask -- notices`"
             ));
         }
         println!("{NOTICES_PATH} is up to date");
