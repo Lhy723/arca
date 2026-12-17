@@ -28,6 +28,15 @@ const NO_UPDATES_MARKER: &str = "No applicable update found";
 const TRUNCATION_MARKER: char = '…';
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The window a probe attempt gets: the second attempt is the one that covers a cold start.
+fn probe_timeout(attempt: usize) -> Duration {
+    if attempt == 0 {
+        PROBE_TIMEOUT
+    } else {
+        PROBE_TIMEOUT * 3
+    }
+}
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(60);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -364,25 +373,39 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
     }
 
     fn health(&self) -> ProviderResult<ProviderHealth> {
-        let request = self.request(&["--version"], &[], PROBE_TIMEOUT);
-        let output = match self.run(&request) {
-            Ok(output) => output,
-            Err(ProviderError::Unavailable { .. }) => return Ok(missing_guidance()),
-            Err(error) => return Err(error),
-        };
-        if output.code != Some(0) {
-            return Ok(ProviderHealth::Broken {
-                reason: first_reported_line(&output),
-            });
+        // A cold start on a busy machine can outlast the first window, and a
+        // killed probe says nothing about the source: ask once more with more
+        // room before calling it broken.
+        for attempt in 0..2 {
+            let timeout = probe_timeout(attempt);
+            let request = self.request(&["--version"], &[], timeout);
+            let output = match self.run(&request) {
+                Ok(output) => output,
+                Err(ProviderError::Unavailable { .. }) => return Ok(missing_guidance()),
+                Err(error) => return Err(error),
+            };
+            if output.code == Some(0) {
+                return Ok(match parse_version(&output.stdout) {
+                    Some(version) => ProviderHealth::Ready {
+                        version: Some(version),
+                    },
+                    None => ProviderHealth::Broken {
+                        reason: "winget did not report a version".to_owned(),
+                    },
+                });
+            }
+            if output.code.is_some() || attempt == 1 {
+                return Ok(ProviderHealth::Broken {
+                    reason: match output.code {
+                        Some(_) => first_reported_line(&output),
+                        None => format!("winget did not answer within {} s", timeout.as_secs()),
+                    },
+                });
+            }
         }
-        match parse_version(&output.stdout) {
-            Some(version) => Ok(ProviderHealth::Ready {
-                version: Some(version),
-            }),
-            None => Ok(ProviderHealth::Broken {
-                reason: "winget did not report a version".to_owned(),
-            }),
-        }
+        Ok(ProviderHealth::Broken {
+            reason: "winget did not answer".to_owned(),
+        })
     }
 
     fn search(&self, query: &str, limit: usize) -> ProviderResult<Vec<CatalogApp>> {
@@ -1016,6 +1039,70 @@ mod tests {
             SourceId::new("winget").unwrap(),
             PackageId::new("Git.Git").unwrap(),
         )
+    }
+
+    #[test]
+    fn a_probe_that_was_killed_is_asked_again_before_it_is_called_broken() {
+        #[derive(Debug)]
+        struct Twice {
+            waits: std::rc::Rc<std::cell::RefCell<Vec<Duration>>>,
+        }
+
+        impl CommandRunner for Twice {
+            fn run(&self, request: &CommandRequest) -> ProviderResult<CommandOutput> {
+                let mut waits = self.waits.borrow_mut();
+                waits.push(request.timeout);
+                let attempt = waits.len();
+                drop(waits);
+                Ok(CommandOutput {
+                    code: (attempt > 1).then_some(0),
+                    stdout: if attempt > 1 {
+                        fixture("version").to_owned()
+                    } else {
+                        String::new()
+                    },
+                    stderr: String::new(),
+                })
+            }
+        }
+
+        let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let provider = WingetProvider::new(Twice {
+            waits: std::rc::Rc::clone(&waits),
+        });
+        assert_eq!(
+            provider.health().unwrap(),
+            ProviderHealth::Ready {
+                version: Some("1.30.320".to_owned())
+            }
+        );
+        let waits = waits.borrow();
+        assert_eq!(waits.len(), 2, "a killed probe is retried once");
+        assert!(waits[1] > waits[0], "the retry waits longer than the first");
+    }
+
+    #[test]
+    fn a_probe_that_never_answers_names_the_wait_it_gave_up_on() {
+        #[derive(Debug)]
+        struct NeverAnswers;
+
+        impl CommandRunner for NeverAnswers {
+            fn run(&self, _request: &CommandRequest) -> ProviderResult<CommandOutput> {
+                Ok(CommandOutput {
+                    code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+        }
+
+        let health = WingetProvider::new(NeverAnswers).health().unwrap();
+        assert_eq!(
+            health,
+            ProviderHealth::Broken {
+                reason: "winget did not answer within 30 s".to_owned()
+            }
+        );
     }
 
     #[test]

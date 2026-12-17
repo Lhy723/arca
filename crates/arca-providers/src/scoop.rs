@@ -120,6 +120,13 @@ impl<R: CommandRunner> ScoopProvider<R> {
         timeout: Duration,
     ) -> ProviderResult<String> {
         let output = self.runner.run(&self.command(command, argument, timeout))?;
+        // A probe the runner had to kill says nothing about the source: name the
+        // wait rather than reporting an exit code that never happened.
+        if output.code.is_none() {
+            return Err(ProviderError::Unavailable {
+                reason: format!("scoop did not finish within {} s", timeout.as_secs()),
+            });
+        }
         require_success(&output)?;
         Ok(strip_ansi(&output.stdout))
     }
