@@ -6,6 +6,7 @@ mod assets;
 mod catalog;
 mod clock;
 mod diagnostics;
+mod frames;
 mod i18n;
 mod icon_cache;
 mod icons;

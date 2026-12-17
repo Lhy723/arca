@@ -5593,6 +5593,8 @@ fn empty_pane(theme: &Theme, message: impl Into<gpui_kit::SharedString>) -> AnyE
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Times the build of this view when `ARCA_FRAME_LOG` names a file.
+        let _frame = crate::frames::FrameTimer::start();
         if self.focus_results && self.section == Section::Discover && !self.visible.is_empty() {
             self.focus_results = false;
             window.focus(&self.list_focus, cx);

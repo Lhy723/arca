@@ -113,6 +113,24 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | A collection card says which packages it references | **test** `shell.rs::a_curated_collection_hides_what_its_source_cannot_offer_here`; **host** `docs/screenshots/discover.png` shows chips under each card and the page now fills most of the window |
 | Settings does not offer a move that cannot happen, and says "nothing excluded" when nothing is | **host** `docs/screenshots/settings.png`: the first priority row has no Up button and the last no Down button, and the window line reads `Window 03:00–05:00 · nothing excluded` |
 
+## Measured performance
+
+Measured on this host (Windows 11 build 26300, Ryzen-class x64, 175 % scaling, release
+build, live WinGet/Store/Scoop data) with the diagnostic log switched on by
+`ARCA_FRAME_LOG`:
+
+| Claim | Evidence |
+| --- | --- |
+| The window appears in under a second | 509 ms from `Start-Process` to a non-zero `MainWindowHandle`, measured by `pwsh` over three runs (509, 525, 525 ms) |
+| Memory stays under 100 MB with 103 installations and 49 updates loaded | working set 78.9 MB, private bytes 88.2 MB, 45 s after launch and after the Library loaded |
+| An idle window costs almost no CPU | 0.05 % of the machine over a 20 s sample (`TotalProcessorTime` delta / wall time / `ProcessorCount`) |
+| Building the shell's view costs a fraction of a frame | 335 builds while stepping the Library with 80 arrow keys: p50 0.12 ms, p95 0.16 ms, p99 0.19 ms, max 0.38 ms, none over 8 ms (`crates/arca-app/src/frames.rs`, one JSON line per build) |
+| Search and cache stay inside their ceilings | `cargo run -p xtask --locked -- bench-search`: cold merged search 0.64 ms, warm repeat 0.53 ms, catalog build 41.6 ms against ceilings of 250 ms and 1500 ms; `-- bench-cache`: save 8.0 ms, load 3.2 ms, cached lookup 5.3 ms over 4872 apps |
+
+The render number measures the view construction the app is responsible for, not the GPU's
+present; gpui 0.3.0's own frame collector is not wired to the window in this release, which
+is why the log times `Render for Shell` instead.
+
 ## Ownership boundaries
 
 | Claim | Evidence |
