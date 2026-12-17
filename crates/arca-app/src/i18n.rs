@@ -55,6 +55,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Update now" => "立即更新",
             "Uninstall…" => "卸载…",
             "Check again" => "重新检查",
+            "Open the official page" => "打开官方页面",
             "Dry maintenance pass" => "维护演练",
             "Clear cache" => "清除缓存",
             "Identity mappings" => "身份映射",

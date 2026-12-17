@@ -4448,41 +4448,51 @@ impl Shell {
                             self.t("Arca uses the managers already installed on this device. It never installs or repairs one silently: the official steps below are yours to run."),
                         ),
                 );
-                let statuses: Vec<(String, String, Vec<String>)> = match &self.health {
-                    Health::Probing => {
-                        vec![(self.t("Checking…").to_owned(), String::new(), Vec::new())]
-                    }
-                    Health::Known(statuses) => statuses
-                        .iter()
-                        .map(|status| {
-                            let (state, setup) = match &status.health {
-                                ProviderHealth::Ready {
-                                    version: Some(version),
-                                } => (
-                                    i18n::fill(
-                                        self.t("Ready · {version}"),
-                                        &[("version", version)],
+                let statuses: Vec<(String, String, Vec<String>, Option<String>)> =
+                    match &self.health {
+                        Health::Probing => {
+                            vec![(
+                                self.t("Checking…").to_owned(),
+                                String::new(),
+                                Vec::new(),
+                                None,
+                            )]
+                        }
+                        Health::Known(statuses) => statuses
+                            .iter()
+                            .map(|status| {
+                                let (state, setup, page) = match &status.health {
+                                    ProviderHealth::Ready {
+                                        version: Some(version),
+                                    } => (
+                                        i18n::fill(
+                                            self.t("Ready · {version}"),
+                                            &[("version", version)],
+                                        ),
+                                        Vec::new(),
+                                        None,
                                     ),
-                                    Vec::new(),
-                                ),
-                                ProviderHealth::Ready { version: None } => (
-                                    self.t("Ready · version not reported").to_owned(),
-                                    Vec::new(),
-                                ),
-                                ProviderHealth::Missing { guidance } => (
-                                    self.t("Missing").to_owned(),
-                                    setup_lines(self.language, status.label, guidance),
-                                ),
-                                ProviderHealth::Broken { reason } => (
-                                    self.t("Broken").to_owned(),
-                                    setup_lines(self.language, status.label, reason),
-                                ),
-                            };
-                            (status.label.to_owned(), state, setup)
-                        })
-                        .collect(),
-                };
-                for (label, state, setup) in statuses {
+                                    ProviderHealth::Ready { version: None } => (
+                                        self.t("Ready · version not reported").to_owned(),
+                                        Vec::new(),
+                                        None,
+                                    ),
+                                    ProviderHealth::Missing { guidance } => (
+                                        self.t("Missing").to_owned(),
+                                        setup_lines(self.language, status.label, guidance),
+                                        setup_page(status.label),
+                                    ),
+                                    ProviderHealth::Broken { reason } => (
+                                        self.t("Broken").to_owned(),
+                                        setup_lines(self.language, status.label, reason),
+                                        setup_page(status.label),
+                                    ),
+                                };
+                                (status.label.to_owned(), state, setup, page)
+                            })
+                            .collect(),
+                    };
+                for (label, state, setup, page) in statuses {
                     let mut row = v_flex().max_w(px(640.)).gap_1().child(
                         h_flex().gap_3().child(div().text_sm().child(label)).child(
                             div()
@@ -4502,6 +4512,18 @@ impl Shell {
                             );
                         }
                         row = row.child(block);
+                    }
+                    if let Some(page) = page {
+                        let label = self.t("Open the official page").to_owned();
+                        row = row.child(
+                            Button::new("open-setup-page")
+                                .ghost()
+                                .small()
+                                .label(label)
+                                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                    cx.open_url(&page);
+                                }),
+                        );
                     }
                     panel = panel.child(row);
                 }
@@ -5143,6 +5165,19 @@ fn provider_label(language: Language, provider: ProviderKind) -> &'static str {
 /// A labelled detail field: muted caption above its value.
 /// Builds the official Store product page URL, accepting only product ids made
 /// of ASCII letters and digits so nothing else can be spliced into the scheme.
+/// The official page a missing manager is set up from.
+///
+/// Arca opens this page; it never runs the installer behind it. WinGet and the
+/// Store both come from App Installer, whose single official distribution is its
+/// Store listing, and Scoop's own site is the only published way to install it.
+fn setup_page(label: &str) -> Option<String> {
+    match label {
+        "WinGet" | "Store" => store_page_url("9NBLGGH4NNS1"),
+        "Scoop" => Some("https://scoop.sh/".to_owned()),
+        _ => None,
+    }
+}
+
 fn store_page_url(product_id: &str) -> Option<String> {
     let valid = !product_id.is_empty()
         && product_id.len() <= 32
@@ -5417,7 +5452,7 @@ mod tests {
         CacheSpool, DetailOffer, EscapeAction, Language, LibraryFilter, PlanKey, SearchDisplay,
         Section, TaskTone, Updates, advance_selection, curated_selection, detail_offer,
         escape_action, installed_in, instance_visible, is_openable_url, lists_to_reload,
-        search_display, setup_lines, shifted_window, store_page_url, task_tone,
+        search_display, setup_lines, setup_page, shifted_window, store_page_url, task_tone,
         uninstall_available,
     };
     use arca_core::{
@@ -5719,6 +5754,19 @@ mod tests {
         assert_eq!(task_tone("queued"), TaskTone::Busy);
         assert_eq!(task_tone("waiting"), TaskTone::Neutral);
         assert_eq!(task_tone("canceled"), TaskTone::Neutral);
+    }
+
+    #[test]
+    fn a_missing_manager_offers_the_page_it_is_installed_from() {
+        // One click, no silent install: WinGet and the Store come from App
+        // Installer's own listing, and Scoop publishes only its own site.
+        assert_eq!(
+            setup_page("WinGet").as_deref(),
+            Some("ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1")
+        );
+        assert_eq!(setup_page("Store"), setup_page("WinGet"));
+        assert_eq!(setup_page("Scoop").as_deref(), Some("https://scoop.sh/"));
+        assert_eq!(setup_page("Something"), None);
     }
 
     #[test]
