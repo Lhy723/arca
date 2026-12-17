@@ -8,13 +8,9 @@ update rules apply, and what is still unverified.
 
 ## Reporting a vulnerability privately
 
-> **Maintainer action required:** add the private vulnerability reporting
-> channel here before publishing this document (for example, a repository
-> private vulnerability reporting link or a monitored mailbox). No private
-> reporting channel is configured in this repository yet; do not invent one in
-> downstream copies.
-
-Please report suspected vulnerabilities privately through the channel above.
+Report suspected vulnerabilities privately through GitHub's
+[private advisory form](https://github.com/Lhy723/arca/security/advisories/new);
+it creates a draft advisory that only the maintainers can see.
 Do not open a public issue or publish exploit details before the report has
 been acknowledged and a disclosure plan agreed. A useful report includes the
 Arca version or commit, Windows build, reproduction steps (prefer read-only
