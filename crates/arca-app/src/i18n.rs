@@ -406,6 +406,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Window {start}–{end} · {count} exact exclusions" => {
                 "时间窗 {start}–{end} · {count} 个精确排除项"
             }
+            "This build of Windows is {build}; Arca is tested on {minimum} and newer, so parts of it may not work." => {
+                "此 Windows 版本为 {build}；Arca 只在 {minimum} 及更高版本上测试过，部分功能可能无法正常工作。"
+            }
             "Ready · {version}" => "就绪 · {version}",
             "ready to update automatically from {from} to {to}" => "可从 {from} 自动更新到 {to}",
             "ready to update automatically once you turn installation on" => {

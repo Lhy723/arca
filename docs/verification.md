@@ -113,6 +113,13 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | A collection card says which packages it references | **test** `shell.rs::a_curated_collection_hides_what_its_source_cannot_offer_here`; **host** `docs/screenshots/discover.png` shows chips under each card and the page now fills most of the window |
 | Settings does not offer a move that cannot happen, and says "nothing excluded" when nothing is | **host** `docs/screenshots/settings.png`: the first priority row has no Up button and the last no Down button, and the window line reads `Window 03:00–05:00 · nothing excluded` |
 
+## Supported Windows builds
+
+| Claim | Evidence |
+| --- | --- |
+| A build older than the tested one is named rather than silently tolerated | **test** `windows_version.rs::the_floor_is_the_24h2_build` (26100; 22631 refused, 26100 accepted) and `an_unreadable_build_is_not_treated_as_a_short_one`; the shell draws `This build of Windows is {build}; Arca is tested on {minimum} and newer, so parts of it may not work.` above the content when `is_supported` is false |
+| The floor matches the release decision rather than a guess | [`decisions/0013-minimum-windows-build.md`](decisions/0013-minimum-windows-build.md): Windows 11 24H2, build 26100, with the tested build recorded as 26300 |
+
 ## Measured performance
 
 Measured on this host (Windows 11 build 26300, Ryzen-class x64, 175 % scaling, release

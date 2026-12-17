@@ -5,6 +5,20 @@
 //! manifest, so the version comes from ntdll's `RtlGetVersion`, which reads it
 //! from the kernel and cannot be lied to about itself.
 
+/// The oldest Windows build this release claims to work on.
+///
+/// Windows 11 24H2 is build 26100; anything older is a different release than
+/// the one tested, so the app says so instead of pretending otherwise.
+pub(crate) const MINIMUM_BUILD: u32 = 26100;
+
+/// Whether this build is one the release claims to support.
+///
+/// An unreadable build is not evidence of an unsupported one, so it is allowed
+/// and the diagnostics line says the build could not be read.
+pub(crate) fn is_supported(version: Option<WindowsVersion>) -> bool {
+    version.is_none_or(|version| version.build >= MINIMUM_BUILD)
+}
+
 /// Major, minor and build number of the running Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WindowsVersion {
@@ -67,7 +81,7 @@ pub(crate) fn current() -> Option<WindowsVersion> {
 
 #[cfg(test)]
 mod tests {
-    use super::{WindowsVersion, describe};
+    use super::{MINIMUM_BUILD, WindowsVersion, describe, is_supported};
 
     #[test]
     fn a_known_build_is_reported_with_its_numbers() {
@@ -88,6 +102,28 @@ mod tests {
             describe(None, "aarch64"),
             "windows (build unreadable) aarch64"
         );
+    }
+
+    #[test]
+    fn the_floor_is_the_24h2_build() {
+        assert_eq!(MINIMUM_BUILD, 26100);
+        let older = WindowsVersion {
+            major: 10,
+            minor: 0,
+            build: 22631,
+        };
+        let newer = WindowsVersion {
+            major: 10,
+            minor: 0,
+            build: 26100,
+        };
+        assert!(!is_supported(Some(older)));
+        assert!(is_supported(Some(newer)));
+    }
+
+    #[test]
+    fn an_unreadable_build_is_not_treated_as_a_short_one() {
+        assert!(is_supported(None));
     }
 
     #[test]

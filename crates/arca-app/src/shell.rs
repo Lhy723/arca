@@ -1139,6 +1139,24 @@ impl Shell {
         .detach();
     }
 
+    /// The line shown when this Windows build is older than the tested one.
+    fn unsupported_build_notice(&self) -> Option<String> {
+        let version = crate::windows_version::current()?;
+        if crate::windows_version::is_supported(Some(version)) {
+            return None;
+        }
+        Some(i18n::fill(
+            self.t("This build of Windows is {build}; Arca is tested on {minimum} and newer, so parts of it may not work."),
+            &[
+                ("build", &version.build.to_string()),
+                (
+                    "minimum",
+                    &crate::windows_version::MINIMUM_BUILD.to_string(),
+                ),
+            ],
+        ))
+    }
+
     /// Translates one static interface string into the selected language.
     fn t(&self, english: &'static str) -> &'static str {
         i18n::tr(self.language, english)
@@ -5616,20 +5634,34 @@ impl Render for Shell {
         let header = self.render_header(&theme, cx);
         let list = self.render_list(&theme, cx);
 
-        let main = v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(
-                v_flex()
-                    .w_full()
-                    .px(px(24.))
-                    .pt(px(20.))
-                    .pb(px(12.))
-                    .gap_2()
-                    .child(header),
-            )
-            .child(div().flex_1().min_h_0().w_full().child(list));
+        let mut main = v_flex().flex_1().min_w_0().h_full().child(
+            v_flex()
+                .w_full()
+                .px(px(24.))
+                .pt(px(20.))
+                .pb(px(12.))
+                .gap_2()
+                .child(header),
+        );
+        // A build older than the tested one keeps working, but the reader is
+        // told rather than left to discover it.
+        if let Some(notice) = self.unsupported_build_notice() {
+            main = main.child(
+                div().w_full().px(px(24.)).child(
+                    div()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme.warning)
+                        .bg(theme.secondary.opacity(0.4))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child(notice),
+                ),
+            );
+        }
+        let main = main.child(div().flex_1().min_h_0().w_full().child(list));
 
         let detail = self.render_detail(&theme, cx);
         let has_detail = !matches!(self.detail, Detail::Closed);
