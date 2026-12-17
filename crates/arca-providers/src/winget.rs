@@ -473,7 +473,10 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             let id = PackageId::new(id_cell).map_err(|error| ProviderError::InvalidOutput {
                 reason: format!("invalid package id: {error}"),
             })?;
+            let name_cell = row.first().copied().unwrap_or_default().trim();
             instances.push(InstalledInstance {
+                display_name: (!name_cell.is_empty() && !is_truncated_cell(name_cell))
+                    .then(|| name_cell.to_owned()),
                 package: PackageRef::new(ProviderKind::Winget, self.source.clone(), id),
                 installed_version: version_cell.to_owned(),
                 scope: InstallScope::Unknown,
@@ -530,6 +533,7 @@ impl<R: CommandRunner> PackageProvider for WingetProvider<R> {
             }
             updates.push(AvailableUpdate {
                 instance: InstalledInstance {
+                    display_name: None,
                     package: PackageRef::new(self.kind, self.source.clone(), id),
                     installed_version: installed_cell.to_owned(),
                     scope: InstallScope::Unknown,
@@ -1284,6 +1288,9 @@ Bare Bare.App 1.0\r
         let installed = provider.installed().unwrap();
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].package.id.as_str(), "Git.Git");
+        // The manager's own name is kept: rows show it, and icons are looked up by it.
+        assert_eq!(installed[0].display_name.as_deref(), Some("Git"));
+        assert_eq!(installed[0].label(), "Git");
         assert_eq!(installed[0].installed_version, "2.55.0.2");
         assert_eq!(installed[0].scope, InstallScope::Unknown);
         assert_eq!(

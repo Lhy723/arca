@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "arca-app"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arca-core",
  "arca-providers",
@@ -294,20 +294,21 @@ dependencies = [
  "arca-service",
  "arca-storage",
  "gpui-kit",
+ "image",
  "windows 0.61.3",
  "winresource",
 ]
 
 [[package]]
 name = "arca-core"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "arca-providers"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arca-core",
  "unicode-width",
@@ -316,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "arca-runtime"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arca-core",
  "arca-providers",
@@ -329,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "arca-service"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arca-core",
  "thiserror 2.0.21",
@@ -337,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "arca-storage"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arca-core",
  "serde",
@@ -8319,7 +8320,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arca-core",
  "arca-storage",

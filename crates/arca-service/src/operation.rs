@@ -275,6 +275,7 @@ mod tests {
 
     fn installed(version: &str) -> InstalledInstance {
         InstalledInstance {
+            display_name: None,
             package: git(),
             installed_version: version.to_owned(),
             scope: InstallScope::Machine,

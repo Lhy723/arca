@@ -265,9 +265,24 @@ pub struct CatalogDetails {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledInstance {
     pub package: PackageRef,
+    /// The name the package manager reports for this installation, when it reports one.
+    ///
+    /// It is metadata the source observed, not an identity: matching, ownership and routing
+    /// keep using [`PackageRef`]. Rows that name nothing keep `None` and show their id.
+    pub display_name: Option<String>,
     pub installed_version: String,
     pub scope: InstallScope,
     pub ownership: Ownership,
+}
+
+impl InstalledInstance {
+    /// The name to show for this installation: the reported display name, or the package id.
+    pub fn label(&self) -> &str {
+        match self.display_name.as_deref() {
+            Some(name) if !name.trim().is_empty() => name,
+            _ => self.package.id.as_str(),
+        }
+    }
 }
 
 #[cfg(test)]

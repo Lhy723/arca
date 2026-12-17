@@ -14,12 +14,16 @@ arca-providers = { path = "../arca-providers" }
 arca-service = { path = "../arca-service" }
 arca-runtime = { path = "../arca-runtime" }
 arca-storage = { path = "../arca-storage" }
+# Same release gpui draws with, so the frame type is shared rather than converted.
+image = { version = "0.25", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_Environment",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

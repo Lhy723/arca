@@ -50,6 +50,7 @@ mod tests {
 
     fn instance(id: &str) -> InstalledInstance {
         InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 ProviderKind::Winget,
                 SourceId::new("winget").unwrap(),

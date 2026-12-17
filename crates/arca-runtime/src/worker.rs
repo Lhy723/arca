@@ -757,6 +757,7 @@ mod tests {
         };
         enabled_preferences(&paths.preferences);
         let instance = InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 ProviderKind::Winget,
                 SourceId::new("winget").expect("source"),
@@ -829,6 +830,7 @@ mod tests {
         paths.audit.append(&attempt).expect("record the attempt");
         let provider =
             FakeProvider::new(ProviderKind::Winget).with_installed(vec![InstalledInstance {
+                display_name: None,
                 package,
                 installed_version: "2.0.0".to_owned(),
                 scope: InstallScope::Unknown,
@@ -863,6 +865,7 @@ mod tests {
         };
 
         let instance = |version: &str| InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 ProviderKind::Winget,
                 SourceId::new("winget").expect("source"),
@@ -918,6 +921,7 @@ mod tests {
         };
 
         let instance = InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 ProviderKind::Winget,
                 SourceId::new("winget").expect("source"),
@@ -974,6 +978,7 @@ mod tests {
         };
         enabled_preferences(&paths.preferences);
         let instance = InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 ProviderKind::Winget,
                 SourceId::new("winget").expect("source"),
@@ -1047,6 +1052,7 @@ mod tests {
         };
         enabled_preferences(&paths.preferences);
         let instance = InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 ProviderKind::Winget,
                 SourceId::new("winget").expect("source"),

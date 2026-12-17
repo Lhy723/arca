@@ -291,6 +291,7 @@ mod tests {
 
     fn instance(version: &str) -> InstalledInstance {
         InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 ProviderKind::Winget,
                 SourceId::new("winget").unwrap(),

@@ -228,6 +228,7 @@ mod tests {
         version: &str,
     ) -> InstalledInstance {
         InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 provider,
                 SourceId::new(source).unwrap(),

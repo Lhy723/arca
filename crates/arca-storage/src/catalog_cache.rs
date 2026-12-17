@@ -338,6 +338,7 @@ impl CachedInstance {
             _ => Ownership::Unknown,
         };
         Some(InstalledInstance {
+            display_name: None,
             package: self.package.to_ref()?,
             installed_version: self.installed_version.clone(),
             scope,
@@ -390,6 +391,7 @@ mod tests {
         cache.record_inventory(
             200,
             &[InstalledInstance {
+                display_name: None,
                 package: package("Git.Git"),
                 installed_version: "2.56.1.2".to_owned(),
                 scope: InstallScope::User,

@@ -225,11 +225,13 @@ enum Updates {
 /// provider or another bucket is a different package.
 /// Whether an installed row matches the search text.
 ///
-/// Only the source-qualified package id is searched: the row's display name is
-/// derived from the id, so matching the id covers what the user can see.
+/// Both the source-qualified package id and the name the manager reported are searched, because
+/// either one is what the row can show: typing "7-Zip" must find `7zip.7zip`.
 fn instance_matches_query(instance: &InstalledInstance, query: &str) -> bool {
     let query = query.trim().to_lowercase();
-    query.is_empty() || instance.package.id.as_str().to_lowercase().contains(&query)
+    query.is_empty()
+        || instance.package.id.as_str().to_lowercase().contains(&query)
+        || instance.label().to_lowercase().contains(&query)
 }
 
 fn installed_in<'a>(
@@ -469,6 +471,8 @@ pub(crate) struct Shell {
     preference_warning: Option<String>,
     /// Last observed searches and inventory, usable while sources are offline.
     cache: CatalogCache,
+    /// Application icons for installed software, extracted off the UI thread.
+    icons: crate::icon_cache::IconCache,
     /// Where the cache is written; `None` when no local app data directory exists.
     cache_store: Option<CatalogStore>,
     /// Keeps cache writes in order and drops superseded snapshots.
@@ -669,6 +673,7 @@ impl Shell {
             preferences,
             preference_warning,
             cache,
+            icons: crate::icon_cache::IconCache::default(),
             cache_store,
             cache_spool: std::sync::Arc::new(CacheSpool::default()),
             plan_cache: std::cell::RefCell::new(None),
@@ -1456,6 +1461,7 @@ impl Shell {
                         failures: inventory.failures,
                     };
                     shell.refresh_library_rows();
+                    shell.load_icons(cx);
                 } else {
                     // Only a complete observation replaces the cache: a partial
                     // one would silently drop the rows of the failed source from
@@ -1472,6 +1478,7 @@ impl Shell {
                         failures: inventory.failures,
                     };
                     shell.refresh_library_rows();
+                    shell.load_icons(cx);
                 }
                 cx.notify();
             });
@@ -2198,6 +2205,7 @@ impl Shell {
                 };
                 // The Library filter and its update badges read the same list.
                 shell.refresh_library_rows();
+                shell.load_icons(cx);
                 cx.notify();
             });
         })
@@ -3039,6 +3047,55 @@ impl Shell {
     ///
     /// The virtual list renders positions, so this index list is the only thing
     /// the frame reads: filtering once here beats filtering every row per frame.
+    /// The icon Windows shows for this installation, or the generic package glyph.
+    fn app_icon(&self, instance: &InstalledInstance, theme: &Theme) -> AnyElement {
+        match self.icons.image(instance.label()) {
+            Some(image) => img(ImageSource::Render(image))
+                .w(px(20.))
+                .h(px(20.))
+                .rounded(px(4.))
+                .into_any_element(),
+            None => Icon::new(IconName::Package)
+                .text_color(theme.muted_foreground)
+                .small()
+                .into_any_element(),
+        }
+    }
+
+    /// Asks the background executor for the icons of every installed row it has not seen yet.
+    ///
+    /// The first call also builds the uninstall-key index, so it costs one registry walk; a name
+    /// that produced no icon is remembered and never asked for again.
+    fn load_icons(&mut self, cx: &mut Context<Self>) {
+        let mut names: Vec<String> = Vec::new();
+        if let Library::Ready { instances, .. } = &self.library {
+            names.extend(instances.iter().map(|instance| instance.label().to_owned()));
+        }
+        if let Updates::Ready(rows) = &self.updates {
+            names.extend(
+                rows.iter()
+                    .map(|row| row.update.instance.label().to_owned()),
+            );
+        }
+        let pending = self.icons.take_pending(names);
+        if pending.is_empty() {
+            return;
+        }
+        let sources = self.icons.sources().cloned();
+        let requested = pending.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::icon_cache::load(&pending, sources.as_ref()) });
+        cx.spawn(async move |this, cx| {
+            let batch = task.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.icons.insert(batch, &requested);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn refresh_library_rows(&mut self) {
         let rows = match &self.library {
             Library::Ready { instances, .. } => library_rows(
@@ -3191,7 +3248,8 @@ impl Shell {
                     .role(Role::ListItem)
                     .aria_label(format!(
                         "{} {} · {scope} · {ownership}",
-                        instance.package.id, instance.installed_version
+                        instance.label(),
+                        instance.installed_version
                     ))
                     .on_click(cx.listener(
                         move |this: &mut Shell,
@@ -3201,11 +3259,7 @@ impl Shell {
                             this.load_details(package.clone(), cx);
                         },
                     ))
-                    .child(
-                        Icon::new(IconName::Package)
-                            .text_color(theme.muted_foreground)
-                            .small(),
-                    )
+                    .child(self.app_icon(instance, theme))
                     .child(
                         v_flex()
                             .gap_1()
@@ -3213,7 +3267,7 @@ impl Shell {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(instance.package.id.as_str().to_owned()),
+                                    .child(instance.label().to_owned()),
                             )
                             .child(div().text_xs().text_color(theme.muted_foreground).child(
                                 format!(
@@ -3363,21 +3417,23 @@ impl Shell {
                 ),
                 Decision::Skipped { reason, .. } => self.t(reason.message()).to_owned(),
             };
-            list = list.child(
-                v_flex()
-                    .gap_1()
-                    .child({
-                        let package = update.instance.package.clone();
-                        v_flex()
+            list =
+                list.child(
+                    v_flex()
+                        .gap_1()
+                        .child({
+                            let package = update.instance.package.clone();
+                            h_flex()
                             .id(format!("update-row-{}", package.id.as_str()))
-                            .gap_1()
+                            .gap_3()
+                            .items_start()
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(|style| style.bg(theme.secondary.opacity(0.35)))
                             .role(Role::ListItem)
                             .aria_label(format!(
                                 "{} {} → {}",
-                                update.instance.package.id,
+                                update.instance.label(),
                                 update.instance.installed_version,
                                 update.available_version
                             ))
@@ -3389,34 +3445,40 @@ impl Shell {
                                     this.load_details(package.clone(), cx);
                                 },
                             ))
+                            .child(self.app_icon(&update.instance, theme))
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(update.instance.package.id.as_str().to_owned()),
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(update.instance.label().to_owned()),
+                                    )
+                                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                        format!(
+                                            "{} → {} · {} · {}",
+                                            update.instance.package.id,
+                                            update.instance.installed_version,
+                                            update.available_version,
+                                            update.instance.package.source
+                                        ),
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(decision),
+                                    ),
                             )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!(
-                                    "{} → {} · {}",
-                                    update.instance.installed_version,
-                                    update.available_version,
-                                    update.instance.package.source
-                                ),
-                            ))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(decision),
-                            )
-                    })
-                    .child({
-                        let package = update.instance.package.clone();
-                        let scope = update.instance.scope;
-                        let available = update.available_version.clone();
-                        let target = UpdateTarget::of(&update.instance);
-                        let excluded = self.preferences.update_policy().is_excluded(&target);
-                        h_flex()
+                        })
+                        .child({
+                            let package = update.instance.package.clone();
+                            let scope = update.instance.scope;
+                            let available = update.available_version.clone();
+                            let target = UpdateTarget::of(&update.instance);
+                            let excluded = self.preferences.update_policy().is_excluded(&target);
+                            h_flex()
                             .gap_2()
                             .child(
                                 Button::new(format!("update-{}", package.id.as_str()))
@@ -3457,8 +3519,8 @@ impl Shell {
                                         },
                                     )),
                             )
-                    }),
-            );
+                        }),
+                );
         }
         list.into_any_element()
     }
@@ -5574,8 +5636,23 @@ mod tests {
     };
     use arca_storage::CatalogCache;
 
+    #[test]
+    fn a_row_is_found_by_the_name_the_manager_reported() {
+        let mut installed = instance(InstallScope::User);
+        installed.package = PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("winget").expect("static source"),
+            PackageId::new("7zip.7zip").expect("static id"),
+        );
+        installed.display_name = Some("7-Zip 24.09 (x64)".to_owned());
+        assert!(super::instance_matches_query(&installed, "7-zip"));
+        assert!(super::instance_matches_query(&installed, "7zip"));
+        assert!(!super::instance_matches_query(&installed, "git"));
+    }
+
     fn instance(scope: InstallScope) -> InstalledInstance {
         InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 ProviderKind::Winget,
                 SourceId::new("winget").unwrap(),

@@ -7,6 +7,8 @@ mod catalog;
 mod clock;
 mod diagnostics;
 mod i18n;
+mod icon_cache;
+mod icons;
 mod material;
 mod shell;
 mod sources;

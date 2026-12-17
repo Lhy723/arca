@@ -288,6 +288,9 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
                 InstallScope::User
             };
             instances.push(InstalledInstance {
+                // Scoop names an app the same way in `list` and in its buckets, so the
+                // observed name is what the app's own icon is looked up by.
+                display_name: Some(name.clone()),
                 package: PackageRef::new(
                     ProviderKind::Scoop,
                     source(bucket)?,

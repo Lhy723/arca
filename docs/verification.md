@@ -94,6 +94,16 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | A failed search shows the cached snapshot and its age, never an empty list | **test** `shell.rs::a_failed_search_falls_back_to_the_cache_or_says_why` over `search_display`: with a cache the result carries `cached_at = 1_700_000_000` and the failing source stays listed; without one the failure names the source and its message; fresh results ignore the cache |
 | A curated collection cannot acquire a popularity signal by schema drift | **test** `crates/arca-storage/src/collections.rs::a_collection_cannot_carry_an_invented_popularity_signal`: the payload types refuse unknown fields (`deny_unknown_fields`), so a `popularity` or `downloads` key fails to parse; the bundled file carries its provenance prose in a `note` field that is never rendered as a rank |
 
+## Installed software identity and icons
+
+| Claim | Evidence |
+| --- | --- |
+| A row shows the name the manager reported, and still shows something when it reports none | **host + test** on this host the Library reads `7-Zip 26.06 (x64)`, `Agentero`, `Alma` instead of `7zip.7zip` and its neighbours, each with the program's own icon; `crates/arca-providers/src/winget.rs::inventory_keeps_only_rows_attributed_to_this_source` asserts the parsed `display_name` and `label()`, and `InstalledInstance::label()` falls back to the id for a row with no name |
+| Typing the program's name finds the row | **test** `shell.rs::a_row_is_found_by_the_name_the_manager_reported`: `7-Zip 24.09 (x64)` is found by `7-zip` and by `7zip`, not by `git` |
+| The icon comes from the program itself, not from a bundled asset | **host** `icons.rs::a_real_program_yields_pixels` extracts `notepad.exe` through `SHDefExtractIconW` and requires more than eight distinct colours; `the_uninstall_keys_name_some_installed_program` reads this machine's `Uninstall` keys and requires absolute paths only; on screen the Library rows carry real icons (see `docs/screenshots/library.png`) |
+| An icon that cannot be read costs one lookup, not one per frame | **test** `icon_cache.rs::a_batch_that_produced_nothing_marks_the_names_answered` and `a_known_name_is_not_asked_for_twice`: a name with no icon is remembered as answered, and a pending name is never queued twice |
+| A malformed `DisplayIcon` value cannot point somewhere invented | **test** `icons.rs::a_relative_or_empty_value_is_refused`, `a_comma_inside_a_path_is_not_an_index`, `an_unquoted_value_may_still_carry_an_index` |
+
 ## Ownership boundaries
 
 | Claim | Evidence |

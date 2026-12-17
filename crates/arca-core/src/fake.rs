@@ -123,6 +123,7 @@ impl FakeProvider {
         match kind {
             OperationKind::Install => {
                 let entry = InstalledInstance {
+                    display_name: None,
                     package: package.clone(),
                     installed_version: version.unwrap_or("1.0.0").to_owned(),
                     scope: InstallScope::Unknown,
@@ -338,6 +339,7 @@ mod tests {
         let package = git();
         let provider = FakeProvider::new(ProviderKind::Winget).with_installed(vec![
             InstalledInstance {
+                display_name: None,
                 package: package.clone(),
                 installed_version: "2.55.0.2".to_owned(),
                 scope: InstallScope::Machine,
@@ -346,6 +348,7 @@ mod tests {
                 },
             },
             InstalledInstance {
+                display_name: None,
                 package: PackageRef {
                     id: PackageId::new("Unknown.App").unwrap(),
                     ..package.clone()

@@ -408,6 +408,7 @@ mod tests {
 
     fn row(kind: ProviderKind, id: &str) -> InstalledInstance {
         InstalledInstance {
+            display_name: None,
             package: PackageRef::new(
                 kind,
                 SourceId::new(match kind {
