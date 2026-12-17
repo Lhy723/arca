@@ -74,7 +74,8 @@ pub struct SystemCommandRunner;
 
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, request: &CommandRequest) -> ProviderResult<CommandOutput> {
-        let mut command = Command::new(&request.program);
+        let program = resolve_program(&request.program)?;
+        let mut command = Command::new(&program);
         command
             .args(&request.args)
             .envs(request.env.iter().map(|(key, value)| (key, value)))
@@ -131,6 +132,61 @@ impl CommandRunner for SystemCommandRunner {
             stderr,
         })
     }
+}
+
+/// Resolves a program the way this application is willing to trust it.
+///
+/// Windows searches the application's own directory and the current directory
+/// before `System32` and `PATH`, so a bare `winget` can be intercepted by
+/// anyone able to write next to this executable. A configured path is used as
+/// it is; a bare name is looked up only in the trusted directories.
+fn resolve_program(program: &str) -> ProviderResult<std::path::PathBuf> {
+    if program.contains(['/', '\\']) {
+        return Ok(std::path::PathBuf::from(program));
+    }
+    let roots = trusted_roots();
+    resolve_in(program, &roots)
+}
+
+/// Where a manager may legitimately live.
+///
+/// `WindowsApps` holds the per-user application execution aliases (WinGet's own
+/// alias is one), `System32` holds Windows' own tools such as `schtasks.exe`.
+fn trusted_roots() -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        roots.push(
+            std::path::Path::new(&local)
+                .join("Microsoft")
+                .join("WindowsApps"),
+        );
+    }
+    if let Ok(system) = std::env::var("SystemRoot") {
+        roots.push(std::path::Path::new(&system).join("System32"));
+    }
+    roots
+}
+
+fn resolve_in(program: &str, roots: &[std::path::PathBuf]) -> ProviderResult<std::path::PathBuf> {
+    let mut looked = Vec::with_capacity(roots.len());
+    for root in roots {
+        for candidate in [root.join(format!("{program}.exe")), root.join(program)] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            looked.push(candidate.display().to_string());
+        }
+    }
+    Err(ProviderError::Unavailable {
+        reason: format!(
+            "{program} is not in any directory this application trusts ({}); install it or put it there rather than relying on PATH",
+            if looked.is_empty() {
+                "no trusted directory is known".to_owned()
+            } else {
+                looked.join(", ")
+            }
+        ),
+    })
 }
 
 fn read_lossy(pipe: &mut impl Read) -> String {
@@ -252,6 +308,37 @@ mod tests {
             runner.run(&request),
             Err(ProviderError::Unavailable { .. })
         ));
+    }
+
+    #[test]
+    fn a_configured_path_is_used_as_it_is() {
+        let looked = resolve_program("C:\\Tools\\winget.exe");
+        assert_eq!(looked.ok(), Some("C:\\Tools\\winget.exe".into()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_name_is_resolved_only_from_a_trusted_directory() {
+        let winget = resolve_program("winget").expect("winget is installed on this machine");
+        assert!(winget.is_absolute());
+        assert!(
+            winget
+                .to_string_lossy()
+                .to_lowercase()
+                .contains("windowsapps"),
+            "resolved to {}",
+            winget.display()
+        );
+    }
+
+    #[test]
+    fn a_name_absent_from_every_trusted_directory_is_refused() {
+        let empty = std::env::temp_dir().join("arca-runner-empty-root");
+        let error = resolve_in("arca-test-definitely-missing-binary", &[empty]).unwrap_err();
+        let ProviderError::Unavailable { reason } = error else {
+            panic!("expected an unavailable error");
+        };
+        assert!(reason.contains("does not trust") || reason.contains("not in any directory"));
     }
 
     #[test]

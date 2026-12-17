@@ -10,10 +10,13 @@ pub use runner::{CommandOutput, CommandRequest, CommandRunner, SystemCommandRunn
 pub use scoop::{ScoopInstallation, ScoopProvider};
 pub use winget::{WingetProvider, WingetSource};
 
-use arca_core::{OperationRequest, ProviderCapabilities, ProviderKind, ProviderResult};
+use arca_core::{
+    OperationKind, OperationRequest, ProviderCapabilities, ProviderError, ProviderKind,
+    ProviderResult,
+};
 
 #[cfg(test)]
-use arca_core::{InstallScope, OperationKind, PackageId, PackageRef, ProviderError, SourceId};
+use arca_core::{InstallScope, PackageId, PackageRef, SourceId};
 
 /// The command Arca would run for a request, exactly as the consent card shows it.
 ///
@@ -22,6 +25,21 @@ use arca_core::{InstallScope, OperationKind, PackageId, PackageRef, ProviderErro
 /// request (an unsupported pin, an unusable identifier) reports that refusal here
 /// instead of pretending a command exists.
 pub fn preview_command(request: &OperationRequest) -> ProviderResult<String> {
+    let capabilities = declared_capabilities(request.target.provider);
+    let offered = match request.kind {
+        OperationKind::Install => capabilities.install,
+        OperationKind::Update => capabilities.update,
+        OperationKind::Uninstall => capabilities.uninstall,
+    };
+    if !offered {
+        return Err(ProviderError::Unsupported {
+            operation: match request.kind {
+                OperationKind::Install => "install",
+                OperationKind::Update => "update",
+                OperationKind::Uninstall => "uninstall",
+            },
+        });
+    }
     match request.target.provider {
         ProviderKind::Winget | ProviderKind::MsStore => Ok(format!(
             "winget {}",
@@ -50,6 +68,11 @@ pub fn declared_capabilities(kind: ProviderKind) -> ProviderCapabilities {
             ..ProviderCapabilities::read_only()
         },
         ProviderKind::MsStore => ProviderCapabilities {
+            // Installing is the operation the store interface documents and the
+            // WinGet transport already performs; inventory stays out because
+            // `winget list --source msstore` reports nothing on the verified
+            // host, which is also why updates and removals cannot be offered.
+            install: true,
             list_installed: false,
             check_updates: false,
             ..ProviderCapabilities::read_only()
@@ -75,6 +98,7 @@ mod tests {
         assert!(declared_capabilities(ProviderKind::Winget).uninstall);
         assert!(!declared_capabilities(ProviderKind::MsStore).uninstall);
         assert!(declared_capabilities(ProviderKind::Scoop).uninstall);
+        assert!(declared_capabilities(ProviderKind::MsStore).install);
         assert!(!declared_capabilities(ProviderKind::MsStore).list_installed);
         assert!(declared_capabilities(ProviderKind::Scoop).install);
     }
@@ -109,6 +133,33 @@ mod tests {
         let store = preview_command(&request(ProviderKind::MsStore, "msstore", "9NBLGGH4NNS1"))
             .expect("store preview");
         assert!(store.starts_with("winget install --source msstore"));
+    }
+
+    #[test]
+    fn an_operation_the_source_does_not_offer_prints_no_command() {
+        let mut scoop_update = request(ProviderKind::Scoop, "main", "brotli");
+        scoop_update.kind = OperationKind::Update;
+        assert!(matches!(
+            preview_command(&scoop_update),
+            Err(ProviderError::Unsupported { .. })
+        ));
+
+        let mut store_uninstall = request(ProviderKind::MsStore, "msstore", "9NBLGGH4NNS1");
+        store_uninstall.kind = OperationKind::Uninstall;
+        assert!(matches!(
+            preview_command(&store_uninstall),
+            Err(ProviderError::Unsupported { .. })
+        ));
+    }
+
+    #[test]
+    fn a_pinned_store_request_is_refused_instead_of_pretended() {
+        let mut request = request(ProviderKind::MsStore, "msstore", "9NBLGGH4NNS1");
+        request.version = Some("1.0.0".to_owned());
+        assert!(matches!(
+            preview_command(&request),
+            Err(ProviderError::Unsupported { .. })
+        ));
     }
 
     #[test]

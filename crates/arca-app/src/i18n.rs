@@ -27,6 +27,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Install…" => "安装…",
             "Update…" => "更新…",
             "Installed {version}." => "已安装 {version}。",
+            "Installed {version}. The source lists this version as the newest one." => {
+                "已安装 {version}。软件源列出的最新版本就是这一个。"
+            }
             "Checking the installed state…" => "正在检查已安装状态…",
             "Runs winget upgrade for {id} in {source}. You will see the exact command and its agreement flags first." => {
                 "对 {source} 中的 {id} 运行 winget upgrade。你会先看到确切的命令及其协议参数。"
@@ -102,6 +105,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Automatic installation: On" => "自动安装：开启",
             "Always use this source" => "始终使用此来源",
             "Curated collections" => "精选合集",
+            "The Store decides the version. Entitlement, account and region rules still apply, and Arca does not work around them." => {
+                "版本由商店决定。授权、账户与区域规则同样适用，Arca 不会绕过它们。"
+            }
             "Browse by tag" => "按标签浏览",
             "Tags come from each package's own manifest. WinGet publishes them; the other sources do not." => {
                 "标签来自每个包自己的清单。WinGet 会发布标签，其他来源不会。"

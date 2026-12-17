@@ -79,9 +79,11 @@ impl<R: CommandRunner> WingetProvider<R> {
 
     /// Microsoft Store source through the same WinGet transport.
     ///
-    /// Store inventory, updates and mutations stay disabled until their
-    /// documented behaviour is verified on a supported Windows matrix: WinGet
-    /// reports `Unknown` versions and does not list msstore installations.
+    /// Installing is offered: the store interface documents it and the transport
+    /// below is the one exercised on the host. Inventory, update checking and
+    /// removal stay disabled because `winget list --source msstore` reports
+    /// nothing on the verified host, so a Store installation can neither be
+    /// observed nor resolved to an exact offering for those operations.
     pub fn msstore(runner: R) -> Self {
         Self {
             runner,
@@ -156,6 +158,19 @@ impl<R: CommandRunner> WingetProvider<R> {
         version: Option<&str>,
         timeout: Duration,
     ) -> ProviderResult<()> {
+        // The read path refuses a ref from another source; a mutation must too,
+        // or a mapping declaring provider Winget with the Store source would run
+        // a Store install through this adapter's community capabilities.
+        if package.provider != self.kind {
+            return Err(ProviderError::Unsupported {
+                operation: "an operation on a package from another provider",
+            });
+        }
+        if package.source != self.source {
+            return Err(ProviderError::Unsupported {
+                operation: "an operation on a package from another source",
+            });
+        }
         let version = validate_version(version)?;
         let args = mutation_arguments(subcommand, package, version.as_deref());
 
@@ -192,6 +207,13 @@ pub fn exact_arguments(
         OperationKind::Uninstall => "uninstall",
     };
     let version = validate_version(version)?;
+    if version.is_some() && package.provider == ProviderKind::MsStore {
+        // The Store delivers the version it decides on; a pin would be refused
+        // or ignored, so the request is refused here instead of pretended.
+        return Err(ProviderError::Unsupported {
+            operation: "version-pinned Microsoft Store operations",
+        });
+    }
     Ok(mutation_arguments(subcommand, package, version.as_deref()))
 }
 
@@ -922,13 +944,13 @@ mod tests {
     }
 
     #[test]
-    fn msstore_capabilities_exclude_inventory_and_mutations() {
+    fn msstore_offers_installing_and_refuses_the_rest() {
         let provider = WingetProvider::msstore(RecordingRunner::default());
         let capabilities = provider.capabilities();
         assert!(capabilities.search);
         assert!(capabilities.details);
+        assert!(capabilities.install);
         assert!(!capabilities.list_installed);
-        assert!(!capabilities.install);
         assert!(!capabilities.update);
         assert!(!capabilities.uninstall);
 
@@ -938,7 +960,7 @@ mod tests {
             Err(ProviderError::Unsupported { .. })
         ));
         assert!(matches!(
-            provider.install(&package, None),
+            provider.uninstall(&package),
             Err(ProviderError::Unsupported { .. })
         ));
         assert_eq!(provider.runner.calls.borrow().len(), 0);
@@ -1055,6 +1077,39 @@ OpenCherry Desktop   4nry.OpenCherryDesktop   0.0.1     Tag: git  winget\r
         assert!(!provider.capabilities().check_updates);
         assert!(matches!(
             provider.updates(),
+            Err(ProviderError::Unsupported { .. })
+        ));
+        assert!(provider.runner.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_store_install_runs_through_the_store_source() {
+        let provider = WingetProvider::msstore(RecordingRunner::with_output(CommandOutput {
+            code: Some(0),
+            stdout: "Found App Installer [9NBLGGH4NNS1]\nSuccessfully installed\n".to_owned(),
+            stderr: String::new(),
+        }));
+        let store_ref = PackageRef::new(
+            ProviderKind::MsStore,
+            SourceId::new("msstore").expect("static source"),
+            PackageId::new("9NBLGGH4NNS1").expect("static id"),
+        );
+        provider.install(&store_ref, None).expect("store install");
+
+        let calls = provider.runner.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        let args = &calls[0].args;
+        assert_eq!(args.first().map(String::as_str), Some("install"));
+        assert!(contains_pair(args, "--source", "msstore"));
+        assert!(contains_pair(args, "--id", "9NBLGGH4NNS1"));
+        assert!(args.iter().any(|arg| arg == "--accept-package-agreements"));
+    }
+
+    #[test]
+    fn a_store_inventory_request_is_refused_rather_than_answered_empty() {
+        let provider = WingetProvider::msstore(RecordingRunner::default());
+        assert!(matches!(
+            provider.installed(),
             Err(ProviderError::Unsupported { .. })
         ));
         assert!(provider.runner.calls.borrow().is_empty());

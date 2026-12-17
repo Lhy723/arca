@@ -250,16 +250,35 @@ fn installed_in<'a>(
 enum DetailOffer {
     Install,
     Update,
+    UpToDate,
     ReadOnlyInstalled,
     ReadOnly,
 }
 
-fn detail_offer(installed: bool, capabilities: &ProviderCapabilities) -> DetailOffer {
-    match (installed, capabilities.install, capabilities.update) {
-        (true, _, true) => DetailOffer::Update,
-        (true, _, false) => DetailOffer::ReadOnlyInstalled,
-        (false, true, _) => DetailOffer::Install,
-        (false, false, _) => DetailOffer::ReadOnly,
+/// Decides what the pane offers for one offering.
+///
+/// An installed package is never offered as a fresh install. It is offered as
+/// an update only when the source can update it and the installed version is
+/// not already the one the source lists; equal versions mean there is nothing
+/// to do, not "update from 1.2.1 to 1.2.1".
+fn detail_offer(
+    installed: Option<&str>,
+    offered: Option<&str>,
+    capabilities: &ProviderCapabilities,
+) -> DetailOffer {
+    let Some(installed) = installed else {
+        return if capabilities.install {
+            DetailOffer::Install
+        } else {
+            DetailOffer::ReadOnly
+        };
+    };
+    if !capabilities.update {
+        DetailOffer::ReadOnlyInstalled
+    } else if offered == Some(installed) {
+        DetailOffer::UpToDate
+    } else {
+        DetailOffer::Update
     }
 }
 
@@ -306,7 +325,10 @@ pub(crate) struct Shell {
     /// Provider filter for the Discover list; `None` shows every source.
     source_filter: Option<ProviderKind>,
     /// Indices into the ready catalog that pass the provider filter.
-    visible: Vec<usize>,
+    ///
+    /// Shared so the virtual list can read the same snapshot each frame instead
+    /// of rebuilding it.
+    visible: Rc<Vec<usize>>,
     /// Keyboard cursor inside `visible`, when the result list has focus.
     selected: Option<usize>,
     list_focus: FocusHandle,
@@ -318,6 +340,11 @@ pub(crate) struct Shell {
     updates: Updates,
     updates_generation: LoadGeneration,
     library_filter: LibraryFilter,
+    /// Rows of the installed list that pass the filter and the query, shared with
+    /// the virtual list so it is not rebuilt per frame.
+    library_rows: Rc<Vec<usize>>,
+    library_row_sizes: Rc<Vec<Size<Pixels>>>,
+    library_scroll: VirtualListScrollHandle,
     tasks: Tasks,
     tasks_generation: LoadGeneration,
     /// Incremented per submitted search; completions for older queries are dropped.
@@ -349,6 +376,9 @@ pub(crate) struct Shell {
     preference_store: Option<PreferenceStore>,
     /// Why the cache could not be loaded or cannot be persisted.
     cache_warning: Option<String>,
+    /// Sources that could not be asked for updates, kept apart from the offline
+    /// cache warning so one failure never masquerades as the other.
+    updates_warning: Option<String>,
     /// Bundled editorial collections shown on the empty Discover pane.
     collections: Vec<Collection>,
     /// Title of the collection currently shown, if any.
@@ -370,6 +400,11 @@ pub(crate) struct Shell {
     /// Set when a query was submitted and the results list should take the
     /// keys as soon as it exists; the list only appears after the search lands.
     focus_results: bool,
+    /// Set when a focused element is going away and the search box should take
+    /// the keys back on the next frame.
+    restore_focus: bool,
+    /// Guards the source probe so a slow, older answer cannot replace a newer one.
+    probe_generation: LoadGeneration,
     /// Notification-area icon, present only while tray mode is selected.
     tray: Option<Tray>,
     /// Arca's own Task Scheduler task, as last read from this account.
@@ -479,6 +514,7 @@ impl Shell {
                 let text = input.read(cx).value().to_string();
                 if text != this.search_text {
                     this.search_text = text;
+                    this.refresh_library_rows();
                     cx.notify();
                 }
             },
@@ -495,9 +531,11 @@ impl Shell {
             _search_subscription: subscription,
             catalog: Catalog::Idle,
             source_filter: None,
-            visible: Vec::new(),
+            visible: Rc::new(Vec::new()),
             selected: None,
             focus_results: false,
+            restore_focus: false,
+            probe_generation: LoadGeneration::default(),
             list_focus: cx.focus_handle(),
             health: Health::Probing,
             detail: Detail::Closed,
@@ -507,6 +545,9 @@ impl Shell {
             updates: Updates::Idle,
             updates_generation: LoadGeneration::default(),
             library_filter: LibraryFilter::All,
+            library_rows: Rc::new(Vec::new()),
+            library_row_sizes: catalog::item_sizes(0),
+            library_scroll: VirtualListScrollHandle::new(),
             tasks: Tasks::Idle,
             tasks_generation: LoadGeneration::default(),
             generation: 0,
@@ -525,6 +566,7 @@ impl Shell {
             cache_store,
             preference_store,
             cache_warning,
+            updates_warning: None,
             collections,
             curated: None,
             tag: None,
@@ -586,10 +628,14 @@ impl Shell {
 
     /// Probes the source CLI once, off the UI thread.
     fn probe_source(&mut self, cx: &mut Context<Self>) {
+        let generation = self.probe_generation.begin();
         let task = cx.background_executor().spawn(async { catalog::probe() });
         cx.spawn(async move |this, cx| {
             let health = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if !shell.probe_generation.is_current(generation) {
+                    return;
+                }
                 shell.health = Health::Known(health);
                 cx.notify();
             });
@@ -645,7 +691,6 @@ impl Shell {
                 };
                 shell.refresh_visible();
                 shell.selected = None;
-                shell.item_sizes = catalog::item_sizes(shell.visible.len());
                 cx.notify();
             });
         })
@@ -657,6 +702,12 @@ impl Shell {
         let query = self.search.read(cx).value().trim().to_owned();
         if query.is_empty() {
             return;
+        }
+        // A search belongs to Discover: run from another section it would do
+        // invisible work and then hand the keys to a list that is not rendered.
+        if self.section != Section::Discover {
+            self.section = Section::Discover;
+            self.close_details(cx);
         }
         self.curated = None;
         self.tag = None;
@@ -692,7 +743,6 @@ impl Shell {
                         };
                         shell.refresh_visible();
                         shell.selected = None;
-                        shell.item_sizes = catalog::item_sizes(shell.visible.len());
                     } else {
                         shell.catalog = Catalog::Failed {
                             query: outcome.query,
@@ -723,7 +773,6 @@ impl Shell {
                     };
                     shell.refresh_visible();
                     shell.selected = None;
-                    shell.item_sizes = catalog::item_sizes(shell.visible.len());
                 }
                 cx.notify();
             });
@@ -759,22 +808,24 @@ impl Shell {
     }
 
     fn refresh_visible(&mut self) {
-        let Catalog::Ready { apps, .. } = &self.catalog else {
-            self.visible.clear();
-            return;
-        };
-        self.visible = apps
-            .iter()
-            .enumerate()
-            .filter(|(_, app)| {
-                self.source_filter.is_none_or(|provider| {
-                    app.refs()
-                        .iter()
-                        .any(|package| package.provider == provider)
+        let indices = match &self.catalog {
+            Catalog::Ready { apps, .. } => apps
+                .iter()
+                .enumerate()
+                .filter(|(_, app)| {
+                    self.source_filter.is_none_or(|provider| {
+                        app.refs()
+                            .iter()
+                            .any(|package| package.provider == provider)
+                    })
                 })
-            })
-            .map(|(index, _)| index)
-            .collect();
+                .map(|(index, _)| index)
+                .collect::<Vec<usize>>(),
+            _ => Vec::new(),
+        };
+        self.visible = Rc::new(indices);
+        // The list geometry depends only on the visible count, so it is built
+        // here rather than on every frame.
     }
 
     fn set_source_filter(&mut self, filter: Option<ProviderKind>, cx: &mut Context<Self>) {
@@ -1025,6 +1076,7 @@ impl Shell {
     }
 
     fn close_details(&mut self, cx: &mut Context<Self>) {
+        self.restore_focus = true;
         self.detail_generation += 1;
         self.detail = Detail::Closed;
         // A running operation keeps its card: it still describes something the
@@ -1066,7 +1118,9 @@ impl Shell {
         self.start_operation(
             OperationKind::Install,
             &package,
-            None,
+            // The card promises the version the source offered, so the request
+            // asks for exactly that one rather than whatever it lists later.
+            version.clone(),
             InstallScope::Unknown,
             version,
             cx,
@@ -1274,6 +1328,7 @@ impl Shell {
                         cached_at: Some(cached.observed_at_unix),
                         failures: inventory.failures,
                     };
+                    shell.refresh_library_rows();
                 } else {
                     // Only a complete observation replaces the cache: a partial
                     // one would silently drop the rows of the failed source from
@@ -1289,6 +1344,7 @@ impl Shell {
                         cached_at: None,
                         failures: inventory.failures,
                     };
+                    shell.refresh_library_rows();
                 }
                 cx.notify();
             });
@@ -1468,6 +1524,7 @@ impl Shell {
             return;
         };
         self.scheduler = SchedulerState::Reading;
+        let generation = self.scheduler_generation.begin();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let runner = arca_providers::SystemCommandRunner;
@@ -1481,6 +1538,9 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if !shell.scheduler_generation.is_current(generation) {
+                    return;
+                }
                 shell.scheduler_note = Some(match outcome {
                     Ok(()) => shell
                         .t(match intent {
@@ -1966,18 +2026,21 @@ impl Shell {
                         .as_str()
                         .cmp(right.update.instance.package.id.as_str())
                 });
+                shell.updates_warning = if failures.is_empty() {
+                    None
+                } else {
+                    Some(i18n::fill(
+                        shell.t("Update check incomplete: {message}"),
+                        &[("message", &failures.join("; "))],
+                    ))
+                };
                 shell.updates = if rows.is_empty() && !failures.is_empty() {
                     Updates::Failed(failures.join("; "))
                 } else {
-                    if !failures.is_empty() {
-                        let detail = failures.join("; ");
-                        shell.cache_warning = Some(i18n::fill(
-                            shell.t("Update check incomplete: {message}"),
-                            &[("message", &detail)],
-                        ));
-                    }
                     Updates::Ready(rows)
                 };
+                // The Library filter and its update badges read the same list.
+                shell.refresh_library_rows();
                 cx.notify();
             });
         })
@@ -1995,6 +2058,7 @@ impl Shell {
             let _ = store.save(&self.preferences);
         }
         self.reevaluate_updates();
+        self.refresh_library_rows();
         cx.notify();
     }
 
@@ -2143,6 +2207,7 @@ impl Shell {
             &self.mapping_warning,
             &self.preference_warning,
             &self.cache_warning,
+            &self.updates_warning,
         ]
         .into_iter()
         .flatten()
@@ -2306,10 +2371,8 @@ impl Shell {
                             &[("count", &failures.len().to_string())],
                         )
                     };
-                    let visible = instances
-                        .iter()
-                        .filter(|instance| self.library_visible(instance))
-                        .count();
+                    // The same index list the list view renders.
+                    let visible = self.library_rows.len();
                     let count = if visible == instances.len() {
                         visible.to_string()
                     } else {
@@ -2745,6 +2808,7 @@ impl Shell {
                           _: &mut Window,
                           cx: &mut Context<Shell>| {
                         this.library_filter = filter;
+                        this.refresh_library_rows();
                         cx.notify();
                     },
                 ))
@@ -2752,13 +2816,23 @@ impl Shell {
             .into_any_element()
     }
 
-    fn library_visible(&self, instance: &InstalledInstance) -> bool {
-        instance_visible(
-            instance,
-            self.library_filter,
-            &self.updates,
-            self.preferences.update_policy(),
-        ) && instance_matches_query(instance, &self.search_text)
+    /// Rebuilds the installed list's rows after anything they depend on changed.
+    ///
+    /// The virtual list renders positions, so this index list is the only thing
+    /// the frame reads: filtering once here beats filtering every row per frame.
+    fn refresh_library_rows(&mut self) {
+        let rows = match &self.library {
+            Library::Ready { instances, .. } => library_rows(
+                instances,
+                self.library_filter,
+                &self.updates,
+                self.preferences.update_policy(),
+                &self.search_text,
+            ),
+            _ => Vec::new(),
+        };
+        self.library_rows = Rc::new(rows);
+        self.library_row_sizes = catalog::item_sizes(self.library_rows.len());
     }
 
     fn render_library(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -2787,10 +2861,7 @@ impl Shell {
                 self.t("WinGet did not report any installations it attributes to its community source."),
             );
         }
-        let visible: Vec<&InstalledInstance> = instances
-            .iter()
-            .filter(|instance| self.library_visible(instance))
-            .collect();
+        let visible = &self.library_rows;
         let header = h_flex()
             .w_full()
             .px(px(24.))
@@ -2808,30 +2879,51 @@ impl Shell {
             .child(div().flex_1())
             .child(self.library_filter_buttons(cx));
         if visible.is_empty() {
+            let message = if self.library_filter == LibraryFilter::Updates
+                && !matches!(self.updates, Updates::Ready(_))
+            {
+                self.t("Checking installed software for updates…")
+            } else {
+                self.t("No installation matches this filter.")
+            };
             return v_flex()
                 .size_full()
                 .child(header)
-                .child(empty_pane(
-                    theme,
-                    self.t("No installation matches this filter."),
-                ))
+                .child(empty_pane(theme, message))
                 .into_any_element();
         }
+        let row_sizes = self.library_row_sizes.clone();
+        let rows = self.library_rows.clone();
         v_flex()
             .size_full()
             .child(header)
             .child(
-                v_flex()
+                div()
                     .id("library-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .children(
-                        visible
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, instance)| self.library_row(instance, index, theme, cx)),
-                    ),
+                    .track_scroll(&self.library_scroll)
+                    .child(v_virtual_list(
+                        cx.entity(),
+                        "library-rows",
+                        row_sizes,
+                        move |this: &mut Shell,
+                              range: Range<usize>,
+                              _: &mut Window,
+                              cx: &mut Context<Shell>| {
+                            let Library::Ready { instances, .. } = &this.library else {
+                                return Vec::new();
+                            };
+                            let theme = cx.theme().clone();
+                            range
+                                .filter_map(|position| {
+                                    let index = *rows.get(position)?;
+                                    let instance = instances.get(index)?;
+                                    Some(this.library_row(instance, index, &theme, cx))
+                                })
+                                .collect()
+                        },
+                    )),
             )
             .into_any_element()
     }
@@ -3034,6 +3126,15 @@ impl Shell {
             );
         }
         list = list.child(toolbar);
+        if let Some(warning) = &self.updates_warning {
+            list = list.child(
+                div()
+                    .max_w(px(720.))
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(warning.clone()),
+            );
+        }
         for row in rows {
             let update = &row.update;
             let decision = match &row.decision {
@@ -3610,6 +3711,31 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The removal control for an installation the source can remove.
+    fn uninstall_button(
+        &self,
+        package: &PackageRef,
+        installed: &InstalledInstance,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !uninstall_available(package.provider) {
+            return div().into_any_element();
+        }
+        let package = package.clone();
+        let scope = installed.scope;
+        Button::new("detail-uninstall")
+            .ghost()
+            .label(self.t("Uninstall…"))
+            .on_click(cx.listener(
+                move |this: &mut Shell, _: &ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
+                    // Removing needs no version: the source removes what is
+                    // installed, and Scoop has no pin at all.
+                    this.start_operation(OperationKind::Uninstall, &package, None, scope, None, cx);
+                },
+            ))
+            .into_any_element()
+    }
+
     /// Consent and job state for the selected offering.
     ///
     /// A mutation is only reachable through an explicit confirmation of the
@@ -3634,7 +3760,13 @@ impl Shell {
                         .into_any_element();
                 }
                 let installed = self.installed_for(&details.package);
-                match detail_offer(installed.is_some(), capabilities) {
+                match detail_offer(
+                    installed
+                        .as_ref()
+                        .map(|instance| instance.installed_version.as_str()),
+                    details.version.as_deref(),
+                    capabilities,
+                ) {
                     DetailOffer::Update => {
                         let Some(installed) = installed.as_ref() else {
                             return div().into_any_element();
@@ -3666,35 +3798,7 @@ impl Shell {
                                                 },
                                             )),
                                     )
-                                    .child({
-                                        let package = details.package.clone();
-                                        if uninstall_available(package.provider) {
-                                            let version = Some(installed.installed_version.clone());
-                                            let scope = installed.scope;
-                                            let offered = version.clone();
-                                            Button::new("detail-uninstall")
-                                                .ghost()
-                                                .label(self.t("Uninstall…"))
-                                                .on_click(cx.listener(
-                                                    move |this: &mut Shell,
-                                                          _: &ClickEvent,
-                                                          _: &mut Window,
-                                                          cx: &mut Context<Shell>| {
-                                                        this.start_operation(
-                                                            OperationKind::Uninstall,
-                                                            &package,
-                                                            None,
-                                                            scope,
-                                                            offered.clone(),
-                                                            cx,
-                                                        );
-                                                    },
-                                                ))
-                                                .into_any_element()
-                                        } else {
-                                            div().into_any_element()
-                                        }
-                                    }),
+                                    .child(self.uninstall_button(&details.package, installed, cx)),
                             )
                             // The pane already names the source and the package;
                             // repeating them as "winget" was wrong for non-WinGet
@@ -3707,17 +3811,40 @@ impl Shell {
                             )
                             .into_any_element()
                     }
+                    DetailOffer::UpToDate => {
+                        let Some(installed) = installed.as_ref() else {
+                            return div().into_any_element();
+                        };
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(i18n::fill(
+                                        self.t("Installed {version}. The source lists this version as the newest one."),
+                                        &[("version", installed.installed_version.as_str())],
+                                    )),
+                            )
+                            .child(self.uninstall_button(&details.package, installed, cx))
+                            .into_any_element()
+                    }
                     DetailOffer::ReadOnlyInstalled => {
                         let Some(installed) = installed.as_ref() else {
                             return div().into_any_element();
                         };
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(i18n::fill(
-                                self.t("Installed {version}. This source is read-only in this build, so no update is offered."),
-                                &[("version", installed.installed_version.as_str())],
-                            ))
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(i18n::fill(
+                                        self.t("Installed {version}. This source is read-only in this build, so no update is offered."),
+                                        &[("version", installed.installed_version.as_str())],
+                                    )),
+                            )
+                            .child(self.uninstall_button(&details.package, installed, cx))
                             .into_any_element()
                     }
                     DetailOffer::Install => v_flex()
@@ -3840,6 +3967,16 @@ impl Shell {
                                 .t("Arca runs this command itself. This changes software on this device; the source's own checks still apply."),
                         }),
                 )
+                .when(request.target.provider == ProviderKind::MsStore, |body| {
+                    body.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(self.t(
+                                "The Store decides the version. Entitlement, account and region rules still apply, and Arca does not work around them.",
+                            )),
+                    )
+                })
                 .child(
                     h_flex()
                         .gap_2()
@@ -4638,7 +4775,7 @@ impl Shell {
                         ))
                         .into_any_element();
                 }
-                let item_sizes = catalog::item_sizes(self.visible.len());
+                let item_sizes = self.item_sizes.clone();
                 v_flex()
                     .size_full()
                     .id("catalog-panel")
@@ -4907,6 +5044,25 @@ fn cache_age(language: Language, now: u64, observed: u64) -> String {
 ///
 /// Instances are never deduplicated: the same package installed for a user and
 /// for all users is two observed installations, and the list must show both.
+/// The indices of the installations the list shows, in source order.
+fn library_rows(
+    instances: &[InstalledInstance],
+    filter: LibraryFilter,
+    updates: &Updates,
+    policy: &UpdatePolicy,
+    query: &str,
+) -> Vec<usize> {
+    instances
+        .iter()
+        .enumerate()
+        .filter(|(_, instance)| {
+            instance_visible(instance, filter, updates, policy)
+                && instance_matches_query(instance, query)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 fn instance_visible(
     instance: &InstalledInstance,
     filter: LibraryFilter,
@@ -4973,11 +5129,21 @@ fn empty_pane(theme: &Theme, message: impl Into<gpui_kit::SharedString>) -> AnyE
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.focus_results
-            && matches!(&self.catalog, Catalog::Ready { apps, .. } if !apps.is_empty())
-        {
+        if self.focus_results && self.section == Section::Discover && !self.visible.is_empty() {
             self.focus_results = false;
             window.focus(&self.list_focus, cx);
+        } else if self.focus_results {
+            // Nothing to hand the keys to yet: keep them where the reader is.
+            self.focus_results = false;
+        }
+        if self.restore_focus {
+            self.restore_focus = false;
+            if self.section == Section::Discover && !self.visible.is_empty() {
+                window.focus(&self.list_focus, cx);
+            } else {
+                let handle = self.search.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }
         }
         let theme = cx.theme().clone();
         let sidebar = self.render_sidebar(&theme, cx);
@@ -5117,6 +5283,39 @@ mod tests {
         assert!(super::instance_matches_query(&instance, "git"));
         assert!(super::instance_matches_query(&instance, "GIT.GIT"));
         assert!(!super::instance_matches_query(&instance, "ripgrep"));
+    }
+
+    #[test]
+    fn the_visible_rows_are_the_indices_the_list_renders() {
+        let git = instance(InstallScope::User);
+        let mut scoop = instance(InstallScope::User);
+        scoop.package = PackageRef::new(
+            ProviderKind::Scoop,
+            SourceId::new("main").unwrap(),
+            PackageId::new("brotli").unwrap(),
+        );
+        let instances = vec![git, scoop];
+        let policy = UpdatePolicy::default();
+        assert_eq!(
+            super::library_rows(&instances, LibraryFilter::All, &Updates::Idle, &policy, ""),
+            vec![0, 1]
+        );
+        assert_eq!(
+            super::library_rows(&instances, LibraryFilter::All, &Updates::Idle, &policy, "brot"),
+            vec![1],
+            "the row list must follow the query, not the full inventory"
+        );
+        assert_eq!(
+            super::library_rows(
+                &instances,
+                LibraryFilter::Updates,
+                &Updates::Idle,
+                &policy,
+                ""
+            ),
+            Vec::<usize>::new(),
+            "an unresolved check hides nothing by pretending a match"
+        );
     }
 
     #[test]
@@ -5294,20 +5493,30 @@ mod tests {
     #[test]
     fn an_installed_package_is_offered_an_update_never_a_second_install() {
         assert_eq!(
-            detail_offer(true, &capabilities(true, true)),
+            detail_offer(Some("1.2.1"), Some("1.3.0"), &capabilities(true, true)),
             DetailOffer::Update
         );
         assert_eq!(
-            detail_offer(true, &capabilities(true, false)),
+            detail_offer(Some("1.2.1"), Some("1.2.1"), &capabilities(true, true)),
+            DetailOffer::UpToDate,
+            "the same version twice is not an update"
+        );
+        assert_eq!(
+            detail_offer(Some("1.2.1"), None, &capabilities(true, true)),
+            DetailOffer::Update,
+            "an unknown offer leaves the update path available"
+        );
+        assert_eq!(
+            detail_offer(Some("1.2.1"), Some("1.3.0"), &capabilities(true, false)),
             DetailOffer::ReadOnlyInstalled,
             "scoop installs are not updated by scoop in this build"
         );
         assert_eq!(
-            detail_offer(false, &capabilities(true, true)),
+            detail_offer(None, Some("1.3.0"), &capabilities(true, true)),
             DetailOffer::Install
         );
         assert_eq!(
-            detail_offer(false, &capabilities(false, false)),
+            detail_offer(None, None, &capabilities(false, false)),
             DetailOffer::ReadOnly
         );
     }

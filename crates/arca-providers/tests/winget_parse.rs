@@ -116,6 +116,41 @@ fn assert_unavailable(error: ProviderError, diagnostic: &str) {
 }
 
 #[test]
+fn a_mutation_for_another_source_is_refused_before_any_process_runs() {
+    let community = provider_ok("");
+    // A mapping may declare the provider and the source independently, so a
+    // ref pairing them wrongly must not reach the community adapter's argv.
+    let foreign_sources = [
+        PackageRef::new(
+            ProviderKind::Winget,
+            SourceId::new("msstore").expect("test source id is valid"),
+            PackageId::new("9NBLGGH4NNS1").expect("test package id is valid"),
+        ),
+        PackageRef::new(
+            ProviderKind::Scoop,
+            SourceId::new("winget").expect("test source id is valid"),
+            PackageId::new("Git.Git").expect("test package id is valid"),
+        ),
+    ];
+    for package in foreign_sources {
+        let error = community
+            .install(&package, None)
+            .expect_err("a foreign ref must be refused");
+        assert!(
+            matches!(error, ProviderError::Unsupported { .. }),
+            "unexpected error: {error:?}"
+        );
+        let error = community
+            .uninstall(&package)
+            .expect_err("a foreign ref must be refused");
+        assert!(
+            matches!(error, ProviderError::Unsupported { .. }),
+            "unexpected error: {error:?}"
+        );
+    }
+}
+
+#[test]
 fn search_preserves_exact_identities_with_wide_names_multiple_spaces_and_truncation() {
     let apps = provider_ok(SEARCH_TABLE)
         .search("app", 10)

@@ -301,15 +301,15 @@ pub(crate) fn probe() -> Vec<SourceStatus> {
             },
         });
         vec![
-            community
-                .join()
-                .unwrap_or_else(|_| broken("WinGet probe stopped unexpectedly")),
-            store
-                .join()
-                .unwrap_or_else(|_| broken("Store probe stopped unexpectedly")),
-            scoop
-                .join()
-                .unwrap_or_else(|_| broken("Scoop probe stopped unexpectedly")),
+            community.join().unwrap_or_else(|_| {
+                broken(ProviderKind::Winget, "WinGet probe stopped unexpectedly")
+            }),
+            store.join().unwrap_or_else(|_| {
+                broken(ProviderKind::MsStore, "Store probe stopped unexpectedly")
+            }),
+            scoop.join().unwrap_or_else(|_| {
+                broken(ProviderKind::Scoop, "Scoop probe stopped unexpectedly")
+            }),
         ]
     })
 }
@@ -351,10 +351,10 @@ fn health_of<P: PackageProvider>(provider: P) -> ProviderHealth {
         })
 }
 
-fn broken(reason: &str) -> SourceStatus {
+fn broken(provider: ProviderKind, reason: &str) -> SourceStatus {
     SourceStatus {
-        label: "Source",
-        provider: ProviderKind::Winget,
+        label: label_of(provider),
+        provider,
         health: ProviderHealth::Broken {
             reason: reason.to_owned(),
         },

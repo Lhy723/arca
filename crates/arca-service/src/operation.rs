@@ -208,7 +208,9 @@ fn reconcile(
                     after.installed_version
                 ));
             }
-            if request.version.is_none() && before.installed_version == after.installed_version {
+            // A pinned target makes the expected version known, but it does not
+            // make "installed the version it already had" a successful update.
+            if before.installed_version == after.installed_version {
                 return Err(format!(
                     "installed version did not change ({})",
                     after.installed_version
