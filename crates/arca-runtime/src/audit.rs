@@ -53,7 +53,22 @@ impl AuditRecord {
         }
     }
 
+    /// A record about the pass itself rather than one package: the decision
+    /// that nothing runs this time still belongs in the log.
     pub fn for_device(id: String, subject: &str, state: JobState, message: &str) -> Self {
+        Self {
+            id,
+            kind: None,
+            provider: "arca".to_owned(),
+            source: "scheduler".to_owned(),
+            package: subject.to_owned(),
+            version: None,
+            state: state.as_str().to_owned(),
+            message: Some(message.to_owned()),
+            at_unix: 0,
+        }
+    }
+
     pub fn at(mut self, at_unix: u64) -> Self {
         self.at_unix = at_unix;
         self

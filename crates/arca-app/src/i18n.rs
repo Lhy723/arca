@@ -458,6 +458,9 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Registering changes this Windows account's scheduled tasks. Arca creates only its own task, runs it as the current user, and never elevates it." => {
                 "注册会更改此 Windows 帐户的计划任务。Arca 只创建自己的任务，以当前用户身份运行，且从不提升权限。"
             }
+            "Daily at {time} · starts after a missed run · runs on battery · stops after 2 hours" => {
+                "每天 {time} · 错过后会补跑 · 电池供电时也运行 · 两小时后停止"
+            }
             "scheduler" => "计划任务",
             "WinGet · Store · Scoop" => "WinGet · 应用商店 · Scoop",
             "Bundled identity mappings were not applied: {error}" => {
