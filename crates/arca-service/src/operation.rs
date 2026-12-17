@@ -1,6 +1,6 @@
 use arca_core::{
     Consent, InstalledInstance, JobState, OperationKind, OperationRequest, PackageProvider,
-    PackageRef, ProviderError,
+    PackageRef, ProviderError, ProviderKind,
 };
 
 /// Typed service failures. A provider failure during execution is reported as
@@ -78,7 +78,16 @@ impl<P: PackageProvider> OperationService<P> {
             return Err(ServiceError::ConsentRequired);
         }
 
-        let before = self.find(&request.target)?;
+        // A source that cannot list installations (the Microsoft Store) cannot
+        // say what is installed before or after a mutation. Skipping observation
+        // lets the documented install still run; the outcome is then reported as
+        // unverified instead of failed or silently claimed as success.
+        let observable = capabilities.list_installed;
+        let before = if observable {
+            self.find(&request.target)?
+        } else {
+            None
+        };
         let outcome = match request.kind {
             // The scope the user consented to is part of the request: a machine
             // install must not silently become a user install, or the reverse.
@@ -94,6 +103,14 @@ impl<P: PackageProvider> OperationService<P> {
         };
 
         let (state, message, observed) = match outcome {
+            Ok(()) if !observable => (
+                JobState::Unverified,
+                Some(format!(
+                    "{} reported success, but this source cannot report installed state, so the result was not verified",
+                    manager_label(self.provider.kind())
+                )),
+                None,
+            ),
             Ok(()) => match self.provider.installed() {
                 Ok(instances) => {
                     let after = instances
@@ -115,12 +132,20 @@ impl<P: PackageProvider> OperationService<P> {
             Err(ProviderError::Canceled) => (
                 JobState::Canceled,
                 Some("the operation was canceled".to_owned()),
-                self.observe(&request.target),
+                if observable {
+                    self.observe(&request.target)
+                } else {
+                    None
+                },
             ),
             Err(error) => (
                 JobState::Failed,
                 Some(error.to_string()),
-                self.observe(&request.target),
+                if observable {
+                    self.observe(&request.target)
+                } else {
+                    None
+                },
             ),
         };
 
@@ -160,6 +185,15 @@ impl<P: PackageProvider> OperationService<P> {
             1 => Ok(matches.pop()),
             candidates => Err(ProviderError::Ambiguous { candidates }),
         }
+    }
+}
+
+/// The manager named in the outcome of a source that cannot report inventory.
+fn manager_label(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Winget => "WinGet",
+        ProviderKind::MsStore => "The Microsoft Store",
+        ProviderKind::Scoop => "Scoop",
     }
 }
 
@@ -453,6 +487,37 @@ mod tests {
 
         let outcome = service.execute(&request, &consent).unwrap();
         assert_eq!(outcome.state, JobState::Canceled);
+    }
+
+    #[test]
+    fn a_source_without_inventory_gets_an_unverified_outcome_after_success() {
+        let capabilities = ProviderCapabilities {
+            install: true,
+            list_installed: false,
+            ..ProviderCapabilities::read_only()
+        };
+        let provider = FakeProvider::new(ProviderKind::MsStore).with_capabilities(capabilities);
+        let service = OperationService::new(provider);
+        let request = OperationRequest {
+            kind: OperationKind::Install,
+            target: PackageRef::new(
+                ProviderKind::MsStore,
+                SourceId::new("msstore").unwrap(),
+                PackageId::new("9NKSQGP7F2NH").unwrap(),
+            ),
+            version: None,
+            scope: InstallScope::Unknown,
+        };
+        let consent = Consent::grant(&request);
+
+        let outcome = service.execute(&request, &consent).unwrap();
+        assert_eq!(outcome.state, JobState::Unverified);
+        assert!(!outcome.succeeded());
+        assert!(outcome.observed.is_none());
+        let message = outcome.message.unwrap_or_default();
+        assert!(message.contains("reported success"), "{message}");
+        assert!(message.contains("not verified"), "{message}");
+        assert_eq!(service.provider().mutations().len(), 1);
     }
 
     #[test]

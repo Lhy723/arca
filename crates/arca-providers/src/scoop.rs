@@ -261,6 +261,9 @@ impl<R: CommandRunner> PackageProvider for ScoopProvider<R> {
             license: field(&fields, "License").map(str::to_owned),
             installer_sha256: None,
             store_product_id: None,
+            pricing: None,
+            category: None,
+            terms_url: None,
         })
     }
 

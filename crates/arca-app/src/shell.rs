@@ -157,7 +157,7 @@ enum Detail {
         package: PackageRef,
     },
     Ready {
-        details: CatalogDetails,
+        details: Box<CatalogDetails>,
         capabilities: ProviderCapabilities,
     },
     /// Several offerings exist but policy cannot pick one without a decision.
@@ -1125,7 +1125,7 @@ impl Shell {
                     Ok(details) => {
                         let capabilities = Source::capabilities_for(details.package.provider);
                         Detail::Ready {
-                            details,
+                            details: Box::new(details),
                             capabilities,
                         }
                     }
@@ -1176,6 +1176,7 @@ impl Shell {
             "succeeded" => self.t("succeeded"),
             "failed" => self.t("failed"),
             "canceled" => self.t("canceled"),
+            "unverified" => self.t("unverified"),
             other => other,
         }
     }
@@ -3930,6 +3931,29 @@ impl Shell {
                                 ),
                             );
                 }
+                // The Store's terms are shown before consent, from the URL the
+                // source reports; no terms link is invented when it reports none.
+                if details.package.provider == ProviderKind::MsStore
+                    && let Some(terms) = details.terms_url.clone()
+                    && is_openable_url(&terms)
+                {
+                    content = content.child(
+                        h_flex().gap_2().items_center().child(
+                            Button::new("open-store-terms")
+                                .ghost()
+                                .small()
+                                .label(self.t("Store terms"))
+                                .on_click(cx.listener(
+                                    move |_: &mut Shell,
+                                          _: &ClickEvent,
+                                          _: &mut Window,
+                                          cx: &mut Context<Shell>| {
+                                        cx.open_url(&terms);
+                                    },
+                                )),
+                        ),
+                    );
+                }
                 if let Some(description) = &details.description {
                     content =
                         content.child(meta_line(theme, self.t("Description"), description.clone()));
@@ -4381,6 +4405,7 @@ impl Shell {
                             arca_core::JobState::Succeeded => "Operation succeeded",
                             arca_core::JobState::Failed => "Operation failed",
                             arca_core::JobState::Canceled => "Operation canceled",
+                            arca_core::JobState::Unverified => "Operation unverified",
                             _ => "Operation finished",
                         })
                         .to_owned(),
@@ -5286,6 +5311,8 @@ fn task_tone(state: &str) -> TaskTone {
         "succeeded" => TaskTone::Positive,
         "failed" => TaskTone::Negative,
         "running" | "queued" => TaskTone::Busy,
+        // A result Arca could not verify is neither good news nor a failure.
+        "unverified" => TaskTone::Neutral,
         _ => TaskTone::Neutral,
     }
 }
@@ -6051,6 +6078,7 @@ mod tests {
     fn a_state_earns_the_colour_its_news_deserves() {
         assert_eq!(task_tone("succeeded"), TaskTone::Positive);
         assert_eq!(task_tone("failed"), TaskTone::Negative);
+        assert_eq!(task_tone("unverified"), TaskTone::Neutral);
         assert_eq!(task_tone("running"), TaskTone::Busy);
         assert_eq!(task_tone("queued"), TaskTone::Busy);
         assert_eq!(task_tone("waiting"), TaskTone::Neutral);

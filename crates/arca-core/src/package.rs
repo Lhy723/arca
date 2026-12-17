@@ -259,6 +259,12 @@ pub struct CatalogDetails {
     /// Microsoft Store product id when the source reports one; used only to
     /// open the official Store page, never as an install route.
     pub store_product_id: Option<String>,
+    /// Pricing text the source reports (the Store's "Free"), never computed.
+    pub pricing: Option<String>,
+    /// Category the source assigns to the package, when it reports one.
+    pub category: Option<String>,
+    /// The source's terms-of-transaction URL, shown before a Store consent.
+    pub terms_url: Option<String>,
 }
 
 /// An observed installation. Unknown ownership is a valid state.

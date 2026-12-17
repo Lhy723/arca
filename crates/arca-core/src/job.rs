@@ -28,6 +28,9 @@ pub enum JobState {
     Succeeded,
     Failed,
     Canceled,
+    /// The manager reported success, but the source cannot report installed
+    /// state, so Arca could not reconcile the outcome against observation.
+    Unverified,
 }
 
 impl JobState {
@@ -40,11 +43,15 @@ impl JobState {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Canceled => "canceled",
+            Self::Unverified => "unverified",
         }
     }
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Succeeded | Self::Failed | Self::Canceled)
+        matches!(
+            self,
+            Self::Succeeded | Self::Failed | Self::Canceled | Self::Unverified
+        )
     }
 
     pub fn can_transition_to(self, next: Self) -> bool {
@@ -52,8 +59,11 @@ impl JobState {
             Self::Queued | Self::Waiting => {
                 matches!(next, Self::Running | Self::Canceled | Self::Failed)
             }
-            Self::Running => matches!(next, Self::Succeeded | Self::Failed | Self::Canceled),
-            Self::Succeeded | Self::Failed | Self::Canceled => false,
+            Self::Running => matches!(
+                next,
+                Self::Succeeded | Self::Failed | Self::Canceled | Self::Unverified
+            ),
+            Self::Succeeded | Self::Failed | Self::Canceled | Self::Unverified => false,
         }
     }
 }
@@ -108,6 +118,10 @@ mod tests {
         assert!(!JobState::Running.can_transition_to(JobState::Queued));
         assert!(!JobState::Succeeded.can_transition_to(JobState::Running));
         assert!(!JobState::Failed.can_transition_to(JobState::Canceled));
+        // A result Arca could not verify is settled, but never becomes a success.
+        assert!(JobState::Running.can_transition_to(JobState::Unverified));
+        assert!(JobState::Unverified.is_terminal());
+        assert!(!JobState::Unverified.can_transition_to(JobState::Succeeded));
     }
 
     #[test]

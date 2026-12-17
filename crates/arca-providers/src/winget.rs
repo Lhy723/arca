@@ -198,7 +198,7 @@ impl<R: CommandRunner> WingetProvider<R> {
         {
             return Err(ProviderError::NotFound);
         }
-        Err(mutation_failure(subcommand, &output))
+        Err(mutation_failure(self.kind, subcommand, &output))
     }
 }
 
@@ -709,7 +709,11 @@ const ELEVATED_CONTEXT_MARKER: &str = "administrator context";
 /// The elevated-context case is the one every administrator-run copy of Arca
 /// hits: winget exits non-zero and nothing else in the UI explains it, so the
 /// reason carries the remedy the user has to apply.
-fn mutation_failure(subcommand: &str, output: &CommandOutput) -> ProviderError {
+fn mutation_failure(
+    provider: ProviderKind,
+    subcommand: &str,
+    output: &CommandOutput,
+) -> ProviderError {
     let command = if subcommand.is_empty() {
         "winget".to_owned()
     } else {
@@ -724,6 +728,15 @@ fn mutation_failure(subcommand: &str, output: &CommandOutput) -> ProviderError {
         return ProviderError::PermissionDenied {
             reason: format!(
                 "{reason} (winget refuses user-scope changes from an elevated process; restart Arca without administrator rights)"
+            ),
+        };
+    }
+    if provider == ProviderKind::MsStore {
+        // WinGet surfaces Store failures as an HRESULT without naming the cause;
+        // the Store itself decides availability by account, region and terms.
+        return ProviderError::OperationFailed {
+            reason: format!(
+                "{reason} (the Microsoft Store decides availability by account, region and terms; check those in the Store app, then try again)"
             ),
         };
     }
@@ -813,6 +826,19 @@ fn parse_details(text: &str, package: &PackageRef) -> ProviderResult<CatalogDeta
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     });
+    // `Agreements:` lines are nested continuations in the same way; read the
+    // Store's pricing, category and terms directly from their own lines.
+    let agreement_line = |key: &str| {
+        text.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix(key)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        })
+    };
+    let pricing = agreement_line("Pricing:");
+    let category = agreement_line("Category:");
+    let terms_url = agreement_line("Terms of Transaction:");
 
     Ok(CatalogDetails {
         package: package.clone(),
@@ -824,6 +850,9 @@ fn parse_details(text: &str, package: &PackageRef) -> ProviderResult<CatalogDeta
         license: field(&fields, "License").map(str::to_owned),
         installer_sha256,
         store_product_id,
+        pricing,
+        category,
+        terms_url,
     })
 }
 
@@ -1010,6 +1039,28 @@ mod tests {
         assert_eq!(details.publisher.as_deref(), Some("WhatsApp Inc."));
         assert_eq!(details.installer_sha256, None);
         assert_eq!(details.store_product_id.as_deref(), Some("9NKSQGP7F2NH"));
+        assert_eq!(details.pricing.as_deref(), Some("Free"));
+        assert_eq!(details.category.as_deref(), Some("Social"));
+        assert_eq!(
+            details.terms_url.as_deref(),
+            Some("https://aka.ms/microsoft-store-terms-of-transaction")
+        );
+    }
+
+    #[test]
+    fn a_store_mutation_failure_keeps_the_store_rules_with_the_reason() {
+        let provider = WingetProvider::msstore(RecordingRunner::with_output(CommandOutput {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: "MSStore install failed. ProductId: 9NKSQGP7F2NH HResult: 0x80070005"
+                .to_owned(),
+        }));
+        let error = provider
+            .install(&msstore_ref("9NKSQGP7F2NH"), None, InstallScope::Unknown)
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("MSStore install failed"), "{message}");
+        assert!(message.contains("account, region and terms"), "{message}");
     }
 
     #[test]

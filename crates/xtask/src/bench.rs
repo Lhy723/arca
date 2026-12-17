@@ -261,6 +261,9 @@ fn generate_winget(lcg: &mut Lcg) -> Result<Vec<CatalogDetails>, String> {
             license: Some(license),
             installer_sha256: Some(installer_sha256),
             store_product_id: None,
+            pricing: None,
+            category: None,
+            terms_url: None,
         });
     }
     Ok(packages)
@@ -308,6 +311,9 @@ fn generate_scoop(lcg: &mut Lcg) -> Result<Vec<CatalogDetails>, String> {
             license: Some(license),
             installer_sha256: Some(fake_sha256(lcg)),
             store_product_id: None,
+            pricing: None,
+            category: None,
+            terms_url: None,
         });
     }
     Ok(packages)
@@ -349,6 +355,9 @@ fn generate_msstore(lcg: &mut Lcg) -> Result<Vec<CatalogDetails>, String> {
             license: None,
             installer_sha256: None,
             store_product_id: Some(id_text),
+            pricing: None,
+            category: None,
+            terms_url: None,
         });
     }
     Ok(packages)

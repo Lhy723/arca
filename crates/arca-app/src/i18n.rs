@@ -184,6 +184,7 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "Operation failed" => "操作失败",
             "Operation canceled" => "操作已取消",
             "Operation finished" => "操作已完成",
+            "Operation unverified" => "操作结果未验证",
             "Operation did not run" => "操作未运行",
             "WinGet did not report any installations it attributes to its community source." => {
                 "WinGet 未报告归属于其社区来源的安装。"
@@ -323,6 +324,10 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "succeeded" => "已成功",
             "failed" => "已失败",
             "canceled" => "已取消",
+            "unverified" => "未验证",
+            "Pricing" => "定价",
+            "Category" => "分类",
+            "Store terms" => "商店条款",
             "Ready · {}" => "就绪 · {}",
             "WinGet is not installed for this user." => "此用户未安装 WinGet。",
             "Scoop is not installed for this user." => "此用户未安装 Scoop。",

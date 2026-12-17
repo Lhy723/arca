@@ -259,6 +259,9 @@ mod tests {
             license: None,
             installer_sha256: None,
             store_product_id: None,
+            pricing: None,
+            category: None,
+            terms_url: None,
         }
     }
 

@@ -2,7 +2,7 @@
 
 This document records what Arca can do with each package source, how that
 behavior was verified, and which mutations are intentionally closed. It is a
-status snapshot of the code and evidence available on 2026-12-16, not a roadmap.
+status snapshot of the code and evidence available on 2026-12-17, not a roadmap.
 
 Verified probe baseline: Windows 11 build 26300.10251 x64, UI culture zh-CN,
 `winget` v1.30.320 (App Installer 1.30.319.0), and a per-user Scoop v0.6.0
@@ -29,7 +29,7 @@ Legend:
 | Source | Search | Details | Installed inventory | Update check | Install | Update | Uninstall |
 |---|---|---|---|---|---|---|---|
 | WinGet community (`winget`) | Verified — probe + fixtures | Verified — probe + fixtures (incl. installer SHA256) | Verified — probe + fixtures | Verified — probe + fixtures | Verified once — live consented runs (jq install, 2026-12-17) | Verified once — live consented runs (7zip, ripgrep, Feishu, 2026-12-17) | Verified once — live consented run (jq, 2026-12-17) |
-| Microsoft Store (`winget msstore`) | Verified — probe + fixtures | Verified — probe + fixtures (version reported as `Unknown`) | Unsupported — capability disabled | Unsupported — capability disabled | Implemented, unverified (argument + fake-provider tests; entitlement, account and region rules are the source's to decide) | Unsupported — capability disabled | Unsupported — capability disabled |
+| Microsoft Store (`winget msstore`) | Verified — probe + fixtures | Verified — probe + fixtures (version reported as `Unknown`; pricing, category and terms URL) | Unsupported — capability disabled | Unsupported — capability disabled | Implemented, unverified (documented `winget install --source msstore` vector; outcome settles as unverified because inventory is unobservable; account, region and terms rules are the source's to decide) | Unsupported — capability disabled | Unsupported — capability disabled |
 | Scoop | Verified — probe + fixtures (per-bucket tables) | Verified — probe + fixtures (`scoop info`, bucket checked) | Verified — probe + fixtures (`scoop list`; includes the one installed app below) | Unsupported — `scoop status` not verified | Verified once — live consented runs (`brotli` from `main`, 2026-12-17) | Unsupported — `scoop status` is not trusted, so no update is offered | Verified once — live consented run (`brotli`, 2026-12-17) |
 
 ## Evidence by source
@@ -51,9 +51,10 @@ Adapter: `crates/arca-providers/src/winget.rs` (`WingetProvider::new`, source
   `crates/arca-providers/tests/fixtures/winget/`. Host probe observed a `git`
   search (~447 matches recorded in ADR 0005).
 - **Details**: `winget show --source <source> --id <id> --exact`. The `Found
-  <name> [id]` header must match the requested id; fields parsed are Version,
-  Publisher, Description, Homepage, License, `Store Product Id`, and `Installer
-  SHA256`. Fixtures: `show-git.txt`, `show-git.err`. Host probe on `Git.Git`
+  `<name> [id]` header must match the requested id; fields parsed are Version,
+  Publisher, Description, Homepage, License, `Store Product Id`, `Installer
+  SHA256`, and from the Store `Agreements:` block `Pricing`, `Category` and
+  `Terms of Transaction`. Fixtures: `show-git.txt`, `show-git.err`. Host probe on `Git.Git`
   exposed the installer SHA256 `4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f`
   in advanced mode (PLAN M2). The M0 probe observed Git.Git metadata including
   version, publisher, moniker, description, homepage, license, installer
@@ -94,15 +95,17 @@ Adapter: `crates/arca-providers/src/winget.rs` (`WingetProvider::new`, source
 ### Microsoft Store via `winget msstore`
 
 Adapter: `crates/arca-providers/src/winget.rs` (`WingetProvider::msstore`,
-source `msstore`). Search and details are enabled; `install` is advertised on
-the strength of the documented `winget install --source msstore --id <product
-id>` interface, while `list_installed`, `check_updates`, `update` and
-`uninstall` stay `false`. `installed()`, `updates()`, updates and uninstalls
-return `ProviderError::Unsupported` without launching the CLI (unit-tested), and
-a version-pinned Store request is refused rather than pretended. Because the
-Store inventory cannot be observed on the verified host (`winget list --source
-msstore` reports nothing and exits 0), an installed Store package is neither
-listed nor reconciled by Arca — that limitation is shown rather than hidden.
+source `msstore`). Search, details and `install` are enabled on the strength of
+the documented `winget install --source msstore --id <product id>` interface,
+while `list_installed`, `check_updates`, `update`, `uninstall` and
+`version_pinning` stay `false`. `installed()`, `updates()`, updates and
+uninstalls return `ProviderError::Unsupported` without launching the CLI
+(unit-tested), and a version-pinned or scoped Store request is refused by the
+transport rather than pretended. Because the Store inventory cannot be observed
+on the verified host (`winget list --source msstore` reports nothing and exits
+0), an installed Store package is neither listed nor reconciled by Arca — that
+limitation is shown rather than hidden, and a Store install that reports success
+settles as `unverified` rather than as a claimed success (ADR 0016).
 
 - **Search**: `winget search --source msstore --query <query>`. Fixture:
   `msstore-search-whatsapp.txt` (WhatsApp, id `9NKSQGP7F2NH`). Host probe
@@ -114,7 +117,10 @@ listed nor reconciled by Arca — that limitation is shown rather than hidden.
   there is no installer URL/hash. `Version: Unknown` is treated as no version
   (`None`), never as a literal version. Host probe on `9N0DX20HK701` observed
   publisher, description, category, pricing, agreements, and product id; the UI
-  labels the version as unknown.
+  labels the version as unknown. The `Agreements:` block is parsed into
+  `CatalogDetails` (`pricing`, `category`, `terms_url`); the detail pane shows
+  Pricing and Category, and a `Store terms` button opens the reported
+  `Terms of Transaction` URL when it is an http(s) address.
 - **Store page handoff**: for `msstore` details, the shell exposes `Open in
   Microsoft Store` only when the parsed product id is 1–32 ASCII alphanumeric
   characters and opens `ms-windows-store://pdp/?ProductId=<id>`. Host probe
@@ -124,8 +130,23 @@ listed nor reconciled by Arca — that limitation is shown rather than hidden.
   being present (known upstream gap, ADR 0003); the adapter does not attempt an
   Appx fallback. Store versions reported as `Unknown` cannot be compared
   against installed state or other sources.
-- **Mutations**: disabled (Store package install/update/uninstall is not
-  routed through Arca). Tests assert unsupported calls never reach the CLI.
+- **Install**: advertised on the documented vector `winget install --source
+  msstore --id <id> --exact --disable-interactivity --output-locale en-US
+  --accept-package-agreements --accept-source-agreements` (the same
+  `exact_arguments` builder as WinGet community, pinned by argument tests). A
+  version-pinned or `--scope`-carrying Store request is refused instead of
+  pretended. Because the Store cannot list its installations here,
+  `OperationService` skips pre/post observation for it and reports a provider
+  success as `JobState::Unverified` — never `Succeeded` from exit code alone and
+  never `Failed` for want of inventory (ADR 0016, test
+  `a_source_without_inventory_gets_an_unverified_outcome_after_success`). A
+  Store mutation failure keeps winget's own text and appends "(the Microsoft
+  Store decides availability by account, region and terms; check those in the
+  Store app, then try again)" (test
+  `a_store_mutation_failure_keeps_the_store_rules_with_the_reason`). No live
+  Store install has been run on this host; `update`, `uninstall` and
+  `check_updates` stay unsupported and are tested to return `Unsupported`
+  without launching the CLI.
 
 ### Scoop
 

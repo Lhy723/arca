@@ -84,7 +84,9 @@ pub fn declared_capabilities(kind: ProviderKind) -> ProviderCapabilities {
             // `winget list --source msstore` reports nothing on the verified
             // host, which is also why updates and removals cannot be offered.
             install: true,
-            version_pinning: true,
+            // The Store decides the version; a pinned or scoped Store request
+            // is refused by the winget transport instead of being pretended.
+            version_pinning: false,
             list_installed: false,
             check_updates: false,
             ..ProviderCapabilities::read_only()
@@ -137,10 +139,16 @@ mod tests {
     /// A manager that cannot take a version must be asked for none, so the
     /// consent card can still show the command it will run.
     #[test]
-    fn only_winget_and_store_pin_a_version() {
+    fn only_winget_community_pins_a_version() {
         assert!(declared_capabilities(ProviderKind::Winget).version_pinning);
-        assert!(declared_capabilities(ProviderKind::MsStore).version_pinning);
+        assert!(!declared_capabilities(ProviderKind::MsStore).version_pinning);
         assert!(!declared_capabilities(ProviderKind::Scoop).version_pinning);
+
+        // The declaration and the transport must agree: a Store pin the UI
+        // would send must not be refused later at the preview.
+        let mut store_pinned = request(ProviderKind::MsStore, "msstore", "9NBLGGH4NNS1");
+        store_pinned.version = Some("1.0".to_owned());
+        assert!(preview_command(&store_pinned).is_err());
 
         let unpinned = request(ProviderKind::Scoop, "main", "7zip");
         assert_eq!(
