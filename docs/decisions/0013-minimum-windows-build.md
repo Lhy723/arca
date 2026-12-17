@@ -1,6 +1,8 @@
 # 0013 — Minimum supported Windows build
 
-Status: proposed 2026-12-17, waiting for the maintainer's decision.
+Status: accepted 2026-12-17 (maintainer: `min_build = 26100`, provisional). The
+decision distinguishes a *target* from a *verified* range: 26100 is what the
+product targets, and only 26300 has been run.
 
 ## The question
 

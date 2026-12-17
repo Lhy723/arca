@@ -85,6 +85,15 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | An EXE installer exists | **not verified** — `packaging/arca.iss` has never been compiled: this host has no Inno Setup, and installing one is a host change the maintainer has not authorized. The script says so and still produces the ZIP |
 | Installing and then removing Arca itself leaves nothing behind | **not verified** — needs either a signed package or a disposable machine; see `docs/decisions/0011-distribution-and-signing.md` |
 
+## Ownership boundaries
+
+| Claim | Evidence |
+| --- | --- |
+| A deadline ends the installer the manager started, not just the manager | **test** `runner.rs::a_deadline_ends_the_installer_the_manager_started`: a PowerShell manager starts a 120-second `ping`, records its pid, then hangs past an 8 s deadline; the run returns `ProviderError::Timeout` and the recorded pid is gone from `tasklist`, because the child is assigned to a job object that `TerminateJobObject` ends (falls back to killing the manager alone when a job cannot be created) |
+| A failed automatic update is recorded once and never retried | **test** `worker.rs::a_failed_update_is_recorded_and_never_retried`: one mutation attempt, audit lines `running` then `failed` carrying the manager's refusal, and the inventory still reports `1.0.0` |
+| The claim is per user, and that is a decision rather than an oversight | [`decisions/0014-per-user-ownership.md`](decisions/0014-per-user-ownership.md): a machine-wide claim needs administrator rights, which AGENTS.md §5 forbids the background path from acquiring; the overlap it would prevent is bounded by the per-mutation re-read, the ambiguity refusal, scope-carrying requests and no automatic retries |
+| Arca never orders versions; the source decides what is newest | [`decisions/0014-per-user-ownership.md`](decisions/0014-per-user-ownership.md) and `operation.rs` reconciliation: versions are compared for equality against the pinned value only |
+
 ## Diagnostics and privacy
 
 | Claim | Evidence |

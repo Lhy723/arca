@@ -905,6 +905,79 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_update_is_recorded_and_never_retried() {
+        use arca_core::fake::FakeProvider;
+        use arca_core::{
+            AvailableUpdate, InstallScope, InstalledInstance, Ownership, PackageId, PackageRef,
+            ProviderCapabilities, ProviderError, ProviderKind, SourceId,
+        };
+
+        let dir = temp_dir("failed-update");
+        let paths = PassPaths {
+            preferences: dir.join("preferences.json"),
+            claim: dir.join("update-pass.lock"),
+            audit: AuditLog::at(dir.join("operations.jsonl")),
+        };
+        enabled_preferences(&paths.preferences);
+        let instance = InstalledInstance {
+            package: PackageRef::new(
+                ProviderKind::Winget,
+                SourceId::new("winget").expect("source"),
+                PackageId::new("Git.Git").expect("id"),
+            ),
+            installed_version: "1.0.0".to_owned(),
+            scope: InstallScope::User,
+            ownership: Ownership::Observed {
+                provider: ProviderKind::Winget,
+            },
+        };
+        let mut capabilities = ProviderCapabilities::read_only();
+        capabilities.update = true;
+        let provider = FakeProvider::new(ProviderKind::Winget)
+            .with_capabilities(capabilities)
+            .with_installed(vec![instance.clone()])
+            .with_updates(vec![AvailableUpdate {
+                instance,
+                available_version: "2.0.0".to_owned(),
+            }]);
+        provider.fail_next_mutation(ProviderError::PermissionDenied {
+            reason: "the manager refused the operation".to_owned(),
+        });
+
+        let report = run_pass_with_interactions(
+            provider.clone(),
+            &silent_interactions,
+            WorkerOptions::default(),
+            &paths,
+        );
+        assert!(matches!(report.outcome, PassOutcome::Ran(_)));
+
+        // One attempt, recorded before and after, and the device still says
+        // 1.0.0: a failed pass never claims success and never tries again.
+        assert_eq!(provider.mutations().len(), 1);
+        let recorded = paths.audit.records().expect("audit");
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].state, "running");
+        assert_eq!(recorded[1].state, "failed");
+        assert!(
+            recorded[1]
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("refused")),
+            "the record must keep the manager's refusal: {:?}",
+            recorded[1].message
+        );
+        let installed = provider.installed().expect("inventory");
+        assert_eq!(
+            installed
+                .first()
+                .map(|item| item.installed_version.as_str()),
+            Some("1.0.0")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn unknown_interaction_facts_skip_without_mutating() {
         use arca_core::fake::FakeProvider;
         use arca_core::{

@@ -95,6 +95,12 @@ impl CommandRunner for SystemCommandRunner {
             .spawn()
             .map_err(|error| spawn_error(&request.program, &error))?;
 
+        // A manager may start an installer that outlives it. Killing only the
+        // manager on a deadline would leave that installer running with no one
+        // watching, so the whole tree is put in a job this call can end.
+        #[cfg(windows)]
+        let tree = ProcessTree::of(&child);
+
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let stdout_reader = stdout.map(|mut pipe| thread::spawn(move || read_lossy(&mut pipe)));
@@ -105,14 +111,24 @@ impl CommandRunner for SystemCommandRunner {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    #[cfg(windows)]
+                    tree.kill(&mut child);
+                    #[cfg(not(windows))]
+                    {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
                     break Err(ProviderError::Timeout);
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(25)),
                 Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    #[cfg(windows)]
+                    tree.kill(&mut child);
+                    #[cfg(not(windows))]
+                    {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
                     break Err(ProviderError::Unavailable {
                         reason: format!("cannot wait for {}: {error}", request.program),
                     });
@@ -131,6 +147,68 @@ impl CommandRunner for SystemCommandRunner {
             stdout,
             stderr,
         })
+    }
+}
+
+/// The child and everything it starts, in one job object.
+///
+/// Windows has no process-tree kill outside a job: `Child::kill` ends the manager
+/// and leaves an installer it started running unattended. Assigning the child to
+/// a job lets the timeout end the whole tree. A job cannot always be created (a
+/// process already inside a job without breakaway), in which case this degrades
+/// to killing the manager alone rather than failing the operation.
+#[cfg(windows)]
+#[derive(Debug)]
+struct ProcessTree(Option<windows::Win32::Foundation::HANDLE>);
+
+#[cfg(windows)]
+impl ProcessTree {
+    fn of(child: &std::process::Child) -> Self {
+        use std::os::windows::io::AsRawHandle;
+
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+
+        // SAFETY: both calls take plain handles; the job handle is closed in
+        // `Drop`, and the child handle stays owned by `child`.
+        #[allow(unsafe_code)]
+        unsafe {
+            let Ok(job) = CreateJobObjectW(None, None) else {
+                return Self(None);
+            };
+            if AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).is_err() {
+                // Not fatal: the manager alone will be killed instead, which is
+                // exactly what happened before the tree was tracked.
+                let _ = windows::Win32::Foundation::CloseHandle(job);
+                return Self(None);
+            }
+            Self(Some(job))
+        }
+    }
+
+    fn kill(&self, child: &mut std::process::Child) {
+        if let Some(job) = self.0 {
+            // SAFETY: `job` was created by `CreateJobObjectW` and is still open.
+            #[allow(unsafe_code)]
+            unsafe {
+                let _ = windows::Win32::System::JobObjects::TerminateJobObject(job, 1);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessTree {
+    fn drop(&mut self) {
+        if let Some(job) = self.0.take() {
+            // SAFETY: the handle came from `CreateJobObjectW` and is closed once.
+            #[allow(unsafe_code)]
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(job);
+            }
+        }
     }
 }
 
@@ -361,6 +439,72 @@ mod tests {
         }
         // Either way the bytes must not become replacement characters.
         assert!(!decoded.contains('\u{FFFD}'));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_deadline_ends_the_installer_the_manager_started() {
+        let root = std::env::var("SystemRoot").expect("SystemRoot");
+        let powershell = std::path::Path::new(&root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        let ping = std::path::Path::new(&root)
+            .join("System32")
+            .join("ping.exe");
+        let tasklist = std::path::Path::new(&root)
+            .join("System32")
+            .join("tasklist.exe");
+        let pid_file = std::env::temp_dir().join(format!("arca-tree-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+
+        // The manager starts a long-running grandchild, records its pid and then
+        // hangs past the deadline: exactly the shape a hung installer has.
+        let script = format!(
+            "$p = Start-Process -FilePath '{}' -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden; \
+             Set-Content -Path '{}' -Value $p.Id; Start-Sleep -Seconds 120",
+            ping.display(),
+            pid_file.display()
+        );
+        let request = CommandRequest::new(powershell.display().to_string())
+            .args(["-NoProfile", "-Command", script.as_str()])
+            .with_timeout(Duration::from_secs(8));
+
+        let outcome = SystemCommandRunner.run(&request);
+        assert!(
+            matches!(outcome, Err(ProviderError::Timeout)),
+            "expected a deadline, got {outcome:?}"
+        );
+
+        let mut pid = None;
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && let Ok(parsed) = text.trim().parse::<u32>()
+            {
+                pid = Some(parsed);
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let pid = pid.expect("the manager never reported the pid it started");
+        let _ = std::fs::remove_file(&pid_file);
+
+        // The grandchild must be gone with the manager, not left unsupervised.
+        let mut alive = true;
+        for _ in 0..40 {
+            let listing = std::process::Command::new(&tasklist)
+                .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+                .output()
+                .expect("tasklist runs");
+            let text = String::from_utf8_lossy(&listing.stdout);
+            alive = text.contains(&pid.to_string()) && !text.contains("No tasks");
+            if !alive {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!alive, "the installer {pid} outlived its manager");
     }
 
     #[test]

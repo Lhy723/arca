@@ -11,5 +11,8 @@ publish.workspace = true
 arca-core = { path = "../arca-core" }
 unicode-width.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+
 [lints]
 workspace = true
