@@ -105,7 +105,8 @@ fn combine(answers: Vec<(ProviderKind, ProviderResult<Vec<InstalledInstance>>)>)
     }
 }
 
-fn label_of(kind: ProviderKind) -> &'static str {
+/// The provider's name as the interface writes it, valid in either language.
+pub(crate) fn label_of(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::Winget => "WinGet",
         ProviderKind::MsStore => "Microsoft Store",

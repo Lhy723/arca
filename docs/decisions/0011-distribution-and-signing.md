@@ -1,7 +1,20 @@
 # 0011 — Distribution, signing and removal strategy
 
-- Status: Proposed; unsigned development packaging implemented, distribution blocked on maintainer decisions
-- Date: 2026-12-16
+- Status: Amended by the maintainer's 2026-12-17 decision; the MSIX pipeline stays available, the shipped preview pack is an unsigned portable ZIP plus an optional EXE installer
+- Date: 2026-12-16, amended 2026-12-17
+
+## Amendment (2026-12-17, maintainer decision)
+
+Alpha and preview releases ship as an **unsigned x64 EXE installer and a portable ZIP archive through GitHub Releases**, with **SHA-256 checksums published beside them**. The MSIX builder and signer remain in the tree for a later channel, but they are no longer the release artifact. A self-signed certificate must never be imported into a host trust store, and Store submission stays out of scope.
+
+What that changed here:
+
+- `scripts/package-release.ps1` builds `cargo build --release --locked -p arca-app`, stages `Arca.exe`, `LICENSE`, `README.md` and the dependency notices, writes `arca-<version>-x64-portable.zip`, and publishes `SHA256SUMS.txt` over every artifact it produced. When Inno Setup (`ISCC.exe`) is present it also compiles `packaging/arca.iss` into `arca-<version>-x64-setup.exe`; when it is absent it says so and still produces the ZIP, so a release is never blocked on a compiler the release machine lacks.
+- Host evidence (2026-12-17): the script produced `target/dist/arca-0.1.0-alpha.1-x64-portable.zip` (10 642 853 bytes) containing `Arca.exe` (30 766 080 bytes), `LICENSE`, `README.md` and `third-party-notices.md`, with `SHA256SUMS.txt` reading `b1479ba8cbccf7345bc2aa5b73098b3a1a9205733bf1007b98826c6fae585bcd  arca-0.1.0-alpha.1-x64-portable.zip`.
+- Not produced and explicitly unverified: the EXE installer. This host has no Inno Setup installation, and installing one would be a host configuration change the maintainer has not authorized. `packaging/arca.iss` is deliberately minimal for that reason and is recorded as unbuilt in `docs/verification.md`.
+- The MSIX route's remaining gap is unchanged: an unsigned package cannot be installed without the user accepting an integrity warning, and a self-signed certificate would need a trust-store change that this decision forbids. Installing, launching from the package and removing Arca itself therefore stay unverified.
+
+The reasoning below is the original 2026-12-16 record and still explains why a custom bootstrapper or bare zip-only approach was rejected:
 
 ## Decision
 
@@ -32,5 +45,5 @@ Arca v0.1 is distributed as **one unsigned MSIX package built from a locked rele
 
 ## Consequences
 
-- Users of the development build run the unpackaged exe; nothing in the app writes machine state outside its own user-data folders.
-- Before v0.1 distribution the maintainer must decide the signing identity, whether to publish MSIX only or MSIX plus portable exe, and the Store-vs-direct channel. Until then, PLAN `Select and verify distribution/installer strategy` stays unchecked.
+- Users of a preview build run the unpackaged `Arca.exe` from the ZIP, or the installer when a release machine has Inno Setup; nothing in the app writes machine state outside its own user-data folders.
+- The signing identity and the channel are decided (none, GitHub Releases); what is still missing before the item can be ticked is verified behaviour rather than a decision: the EXE installer has never been compiled here, MSIX install/launch/removal has never been exercised, and a clean install-then-remove on a disposable machine has not been recorded. PLAN `Select and verify distribution/installer strategy` therefore stays unchecked with its progress text naming exactly those three gaps.

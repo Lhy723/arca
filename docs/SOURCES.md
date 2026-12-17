@@ -28,9 +28,9 @@ Legend:
 
 | Source | Search | Details | Installed inventory | Update check | Install | Update | Uninstall |
 |---|---|---|---|---|---|---|---|
-| WinGet community (`winget`) | Verified — probe + fixtures | Verified — probe + fixtures (incl. installer SHA256) | Verified — probe + fixtures | Verified — probe + fixtures | Implemented, unverified (argument + fake-provider tests only) | Implemented, unverified (argument + fake-provider tests only) | Implemented, unverified (argument + fake-provider tests only) |
-| Microsoft Store (`winget msstore`) | Verified — probe + fixtures | Verified — probe + fixtures (version reported as `Unknown`) | Unsupported — capability disabled | Unsupported — capability disabled | Unsupported — capability disabled | Unsupported — capability disabled | Unsupported — capability disabled |
-| Scoop | Verified — probe + fixtures (per-bucket tables) | Verified — probe + fixtures (`scoop info`, bucket checked) | Verified — probe + fixtures (`scoop list`; includes the one installed app below) | Unsupported — `scoop status` not verified | Verified once — live consented run (`brotli` from `main`, 2026-12-16) | Unsupported — intentionally closed pending disposable-VM verification | Unsupported — intentionally closed pending disposable-VM verification |
+| WinGet community (`winget`) | Verified — probe + fixtures | Verified — probe + fixtures (incl. installer SHA256) | Verified — probe + fixtures | Verified — probe + fixtures | Verified once — live consented runs (jq install, 2026-12-17) | Verified once — live consented runs (7zip, ripgrep, Feishu, 2026-12-17) | Verified once — live consented run (jq, 2026-12-17) |
+| Microsoft Store (`winget msstore`) | Verified — probe + fixtures | Verified — probe + fixtures (version reported as `Unknown`) | Unsupported — capability disabled | Unsupported — capability disabled | Implemented, unverified (argument + fake-provider tests; entitlement, account and region rules are the source's to decide) | Unsupported — capability disabled | Unsupported — capability disabled |
+| Scoop | Verified — probe + fixtures (per-bucket tables) | Verified — probe + fixtures (`scoop info`, bucket checked) | Verified — probe + fixtures (`scoop list`; includes the one installed app below) | Unsupported — `scoop status` not verified | Verified once — live consented runs (`brotli` from `main`, 2026-12-17) | Unsupported — `scoop status` is not trusted, so no update is offered | Verified once — live consented run (`brotli`, 2026-12-17) |
 
 ## Evidence by source
 
@@ -70,20 +70,21 @@ Adapter: `crates/arca-providers/src/winget.rs` (`WingetProvider::new`, source
   available version equals the installed version is dropped. Fixtures:
   `upgrade-list.txt`. Host evidence: 51 update rows observed after the real
   `winget upgrade` list (PLAN M2 filters/policy notes).
-- **Install / Update / Uninstall**: the provider advertises all three, but no
-  real WinGet mutation has succeeded through Arca. Covered only by tests that
-  assert the exact argument vector (`--source <source> --id <id> --exact
-  --disable-interactivity`; install/upgrade add `--accept-package-agreements
-  --accept-source-agreements`, uninstall does not; optional `--version` only
-  after validation), that rejected versions never invoke the CLI, that
-  `exact_arguments` matches the executed vector, and by fake-provider service
-  tests for consent, capability and post-operation reconciliation. Real runs,
-  elevation/UAC, interactive installers and running-app behavior remain
-  unverified (no disposable VM is available; host mutations require explicit
-  authorization). ADR 0009 records the one host attempt:
+- **Install / Update / Uninstall**: the provider advertises all three and all
+  three have run through Arca once each, with the host's installed state checked
+  afterwards: `jqlang.jq` installed 1.8.2 and later removed, `7zip.7zip`
+  26.03→26.06, `BurntSushi.ripgrep.MSVC` 15.2.0→16.0.0 and `ByteDance.Feishu`
+  8.11.6→8.11.12 updated (all on 2026-12-17, each confirmed with
+  `winget list --id <id> --exact`). The argument vector is pinned by tests too
+  (`--source <source> --id <id> --exact --disable-interactivity`; install and
+  upgrade add `--accept-package-agreements --accept-source-agreements`,
+  uninstall does not; optional `--version` only after validation).
+  Still unverified: elevation/UAC behaviour beyond the documented refusal, an
+  interactive installer, a running app that must be closed first, and any
+  repeated matrix on a disposable VM — none exists here, and sweeping host
+  mutations need explicit authorization. ADR 0009 records a blocked attempt:
   `Arcabit.RollbackTest` stopped at an interactive WiX MSI prompt, no dialog was
-  answered, no residue remained, and no baseline snapshot existed. That is a
-  blocked attempt, not a verified install.
+  answered, no residue remained.
 - **Rejected input / failure handling**: a package id that does not belong to
   the requested provider is rejected before execution; a details response for
   a different package id is rejected; non-zero exits other than the no-match
@@ -93,10 +94,15 @@ Adapter: `crates/arca-providers/src/winget.rs` (`WingetProvider::new`, source
 ### Microsoft Store via `winget msstore`
 
 Adapter: `crates/arca-providers/src/winget.rs` (`WingetProvider::msstore`,
-source `msstore`). Its capabilities are `read_only()` with only search and
-details enabled: `list_installed` and `check_updates` are `false`, and
-`installed()`, `updates()` and all mutations return `ProviderError::Unsupported`
-without launching the CLI (unit-tested).
+source `msstore`). Search and details are enabled; `install` is advertised on
+the strength of the documented `winget install --source msstore --id <product
+id>` interface, while `list_installed`, `check_updates`, `update` and
+`uninstall` stay `false`. `installed()`, `updates()`, updates and uninstalls
+return `ProviderError::Unsupported` without launching the CLI (unit-tested), and
+a version-pinned Store request is refused rather than pretended. Because the
+Store inventory cannot be observed on the verified host (`winget list --source
+msstore` reports nothing and exits 0), an installed Store package is neither
+listed nor reconciled by Arca — that limitation is shown rather than hidden.
 
 - **Search**: `winget search --source msstore --query <query>`. Fixture:
   `msstore-search-whatsapp.txt` (WhatsApp, id `9NKSQGP7F2NH`). Host probe
@@ -154,16 +160,17 @@ passed only through environment variables, never interpolated into the script.
 - **Update check**: unsupported (`check_updates: false`; `updates()` returns
   `Unsupported`). `scoop status` needs a network bucket refresh and its update
   table has not been captured or verified.
-- **Install**: enabled (`install: true`) and verified once by a live consented
-  run on 2026-12-16: `install brotli` through Arca produced `scoop list` output
-  for bucket `main` (code comment in `capabilities()`). No version pinning is
-  supported: a version-pinned Scoop operation is refused with `Unsupported`
-  before any command runs, because the command line cannot honor a pin and
-  installing a different version would violate consent.
-- **Update / Uninstall**: intentionally unsupported (`update: false`,
-  `uninstall: false`) until a disposable-VM verification records them, even
-  though the shared mutation path exists. This is the Scoop rule for this
-  build: only install was verified once live; update and uninstall stay closed.
+- **Install**: enabled (`install: true`); verified by live consented runs
+  through Arca on 2026-12-17 (`scoop install main/brotli`, then `scoop list`
+  showing `brotli 1.2.1 main`). No version pinning is supported: a pinned Scoop
+  operation is refused with `Unsupported` before any command runs, because the
+  command line cannot honor a pin.
+- **Uninstall**: enabled and verified live on 2026-12-17 (`scoop uninstall
+  brotli` through Arca; the row left the list and `where brotli` found nothing).
+- **Update**: still closed (`update: false`). `scoop status` was observed
+  claiming "Everything is ok" while a generated 1.1.0 manifest shadowed a bucket
+  entry of 1.2.1, so its answer would tell a user there is no update for a
+  package that has one; the module documents this rather than parsing it.
 
 ## Version semantics
 

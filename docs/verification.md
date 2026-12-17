@@ -12,6 +12,9 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | The consent preview equals the executed arguments | **test** `winget.rs::the_preview_matches_the_arguments_that_run` |
 | Package ids/sources are validated before use | **test** `arca-core/src/package.rs` id validation, `grouping.rs` grouping tests, `arca-storage/src/mappings.rs::rejects_oversized_or_control_character_text` |
 | WinGet mutations pin locale and interactivity | **test** `winget.rs::mutations_pin_the_output_locale`, `mutation_arguments` |
+| A manager is never taken from the Windows search order | **test** `runner.rs::a_bare_name_is_resolved_only_from_a_trusted_directory` (`winget` resolves under `%LOCALAPPDATA%\Microsoft\WindowsApps`), `a_name_absent_from_every_trusted_directory_is_refused`, `a_configured_path_is_used_as_it_is`; the manager is resolved to `WindowsApps`/`System32` before spawn |
+| A mutation for a foreign source never runs | **test** `winget_parse.rs::a_mutation_for_another_source_is_refused_before_any_process_runs` (provider `Winget`+source `msstore`, and provider `Scoop`+source `winget`, both refused before the CLI) |
+| The preview refuses what the source does not offer | **test** `providers::lib::an_operation_the_source_does_not_offer_prints_no_command` (Scoop update, Store uninstall) |
 
 ## Identity and routing
 
@@ -22,13 +25,15 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Canonical keys are unambiguous | **test** `grouping.rs::colon_containing_identifiers_do_not_collide` |
 | Operations never silently switch source or duplicate an install | **test** `arca-service/src/operation.rs` routing tests, `source_policy` precedence tests |
 | Update/uninstall use the observed owner | **host** Library shows WinGet-attributed installations with observed ownership; unknown ownership renders as unknown |
+| An installed, current package is not offered an update | **test** `shell.rs::an_installed_package_is_offered_an_update_never_a_second_install` (equal versions → `UpToDate`, unknown offer keeps the update path) and `operation.rs` reconciliation requires the version to change even when a version is pinned |
+| A curated collection only offers what this machine can install | **test** `shell.rs::a_curated_collection_hides_what_its_source_cannot_offer_here` over the shipped file: with only Scoop ready, every Winget entry is hidden and the missing source is named once |
 
 ## Consent
 
 | Claim | Evidence |
 | --- | --- |
 | Consent must cover the exact request | **test** `operation.rs::consent_must_cover_the_exact_request` |
-| The consent card names source, id, version, agreements and device changes | **host** card opened and canceled without running anything (WinGet, Store and Scoop all show the same card structure) |
+| The consent card names source, id, version, agreements and device changes | **host** cards opened and canceled without running anything for WinGet install, WinGet update, WinGet uninstall, Scoop install and Scoop uninstall; **test** `providers::lib::the_preview_names_the_manager_that_will_run` and the Store caveat branch is covered by `shell::tests` rendering the request (no Store mutation has been consented on this host, because no Store package could be resolved from its inventory) |
 | Agreements are never accepted implicitly | **test** preview argument test; **host** preview shows the `--accept-*` flags it would add |
 
 ## Cancellation, failure and recovery
@@ -51,13 +56,13 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | --- | --- |
 | A cached search answers without a user-visible wait | **test** `xtask bench-cache`: 5.3 ms cached lookup for 4 872 apps; see [`performance.md`](performance.md) |
 | Startup does not wait on any source | **host** release build: 511 ms from launch to a visible window, 79.2 MiB working set afterwards |
+| Long lists render only their visible rows | **test** `shell.rs::the_visible_rows_are_the_indices_the_list_renders`: the installed list renders a virtual list over one index list rebuilt when the query, the filter or the inventory changes, so a frame does not filter or clone the whole inventory; the Discover list reuses its cached row geometry |
 
 ## Untrusted identifiers
 
 | Claim | Evidence |
 | --- | --- |
 | An id that renders differently from the bytes executed is rejected | **test** `arca-core` `identifiers_reject_invisible_formatting_characters`: `moc.elgoog\u{202E}`, `wing\u{200B}et`, `Git\u{FEFF}.Git` are refused; ordinary non-ASCII words stay legal |
-| The read-only gate notices an Arca scheduled task | **host** `scripts/verify-readonly.ps1` queries `Arca\AutomaticUpdates` (the name `arca_runtime::scheduler::TASK_NAME` registers) through `Get-ScheduledTask`, and fails when it exists — verified both absent (13/13) and by reading the condition |
 
 ## Persistence
 
@@ -65,8 +70,17 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | --- | --- |
 | Preferences, mappings and cache are versioned and readable forward | **test** `preferences.rs::version_one_preferences_still_load_with_factory_policy`, legacy `closed_window` codes, `mappings.rs::unsupported_version_is_rejected`, `catalog_cache.rs::newer_schema_is_rejected_and_file_is_preserved` |
 | Corrupt files are reported and left untouched | **test** `preferences.rs::corrupt_file_is_reported_and_left_intact`, `invalid_update_window_is_reported_as_corrupt` |
-| Writes are atomic and bounded | **test** `preferences.rs` save/load round-trip tests and `catalog_cache.rs` round-trip, plus `atomic::read_capped` size limits exercised by the corrupt/oversized cases |
+| Writes are atomic and bounded | **test** `preferences.rs` save/load round-trip tests and `catalog_cache.rs` round-trip write through `atomic::write_atomic` (temp file then rename); reads are capped by `atomic::read_capped` and `preferences.rs::an_oversized_preferences_file_is_refused_without_being_read` proves a 64 KiB+1 file is refused with the file left intact. Writes are not capped on the write side: the content is Arca's own bounded structure, not provider data |
 | User overrides survive a cache refresh | **test** `mappings.rs::round_trip_preserves_groups` (writes, reloads and resets overrides) |
+
+## The release pack
+
+| Claim | Evidence |
+| --- | --- |
+| A release pack carries the executable, the licence and the notices, and its checksum is published | **host** `scripts/package-release.ps1` on 2026-12-17 wrote `target/dist/arca-0.1.0-alpha.1-x64-portable.zip` (10 642 853 bytes) holding `Arca.exe` 30 766 080, `LICENSE` 34 020, `README.md` 15 904 and `third-party-notices.md` 33 858, and `SHA256SUMS.txt` with `b1479ba8cbccf7345bc2aa5b73098b3a1a9205733bf1007b98826c6fae585bcd` |
+| The pack signs nothing and installs nothing | **host** the script only runs `cargo build`, `Compress-Archive` and `Get-FileHash`; it never imports a certificate, never calls `signtool` and never touches a trust store |
+| An EXE installer exists | **not verified** — `packaging/arca.iss` has never been compiled: this host has no Inno Setup, and installing one is a host change the maintainer has not authorized. The script says so and still produces the ZIP |
+| Installing and then removing Arca itself leaves nothing behind | **not verified** — needs either a signed package or a disposable machine; see `docs/decisions/0011-distribution-and-signing.md` |
 
 ## Diagnostics and privacy
 
@@ -115,6 +129,12 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Escape cancels a pending confirmation first | **test** `shell.rs::escape_cancels_a_confirmation_before_it_closes_the_pane`; **host** `Update now` → card → Escape closed it with no job started |
 | Close-to-tray only hides when that mode is selected | **host** with `closed_window: tray` in preferences, `WM_CLOSE` left the process running with no main window; the `Foreground` default ends the process. Tray-menu restore and quit were not exercised |
 | Window materials actually composite the desktop | **host** desktop-capture pixels at 175 %: Solid `(10,10,10)`, Acrylic `(47,47,47)`, Mica `(34,35,35)`–`(91,92,94)` for the same window region |
+
+## The read-only gate
+
+| Claim | Evidence |
+| --- | --- |
+| The read-only gate notices an Arca scheduled task | **host** `scripts/verify-readonly.ps1` queries `Arca\AutomaticUpdates` (the name `arca_runtime::scheduler::TASK_NAME` registers) through `Get-ScheduledTask` and fails when it exists; on this host it is absent and the script reports 14 passing checks |
 
 ## Running the blocked checks
 

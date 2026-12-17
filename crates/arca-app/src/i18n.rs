@@ -325,8 +325,11 @@ pub fn tr(language: Language, english: &'static str) -> &'static str {
             "broken" => "异常",
             "Searching \"{query}\"…" => "正在搜索“{query}”…",
             "Search for \"{query}\" failed: {message}" => "搜索“{query}”失败：{message}",
-            "{source} · curated: {title} · {count} packages · editorial selection, not a popularity ranking" => {
-                "{source} · 精选：{title} · {count} 个包 · 编辑精选，并非热度排名"
+            "{source} · curated: {title} · {count} packages · editorial selection, not a popularity ranking{skipped}" => {
+                "{source} · 精选：{title} · {count} 个包 · 编辑精选，并非热度排名{skipped}"
+            }
+            " · {count} package(s) hidden: {sources} unavailable" => {
+                " · 已隐藏 {count} 个包：{sources} 不可用"
             }
             " · {count} source(s) failed" => " · {count} 个来源失败",
             "{count} results for \"{query}\"{unavailable}{cached}" => {
@@ -529,6 +532,7 @@ mod tests {
             SkipReason::ElevationRequired,
             SkipReason::NewTerms,
             SkipReason::AppRunning,
+            SkipReason::InteractionUnknown,
         ];
         for reason in reasons {
             assert_ne!(

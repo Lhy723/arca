@@ -383,6 +383,9 @@ pub(crate) struct Shell {
     collections: Vec<Collection>,
     /// Title of the collection currently shown, if any.
     curated: Option<String>,
+    /// Entries the shown collection had to hide because their source is
+    /// unavailable here, so the count never claims more than can be offered.
+    curated_skipped: Option<String>,
     /// The WinGet tag the current results came from, when they came from one.
     tag: Option<String>,
     /// Outcome of the last dry maintenance pass started from this window.
@@ -569,6 +572,7 @@ impl Shell {
             updates_warning: None,
             collections,
             curated: None,
+            curated_skipped: None,
             tag: None,
             pass_note: None,
             settings_note: None,
@@ -649,6 +653,7 @@ impl Shell {
     /// says where the classification came from instead of implying all three.
     fn open_tag(&mut self, tag: &'static str, cx: &mut Context<Self>) {
         self.curated = None;
+        self.curated_skipped = None;
         self.tag = Some(tag.to_owned());
         self.generation += 1;
         let generation = self.generation;
@@ -710,6 +715,7 @@ impl Shell {
             self.close_details(cx);
         }
         self.curated = None;
+        self.curated_skipped = None;
         self.tag = None;
         self.generation += 1;
         let generation = self.generation;
@@ -805,6 +811,25 @@ impl Shell {
             self.load_tasks(cx);
         }
         cx.notify();
+    }
+
+    /// Providers this machine can actually use right now.
+    ///
+    /// While the probe is still running nothing is filtered out: hiding rows for
+    /// an unread status would be a claim Arca has not verified.
+    fn ready_providers(&self) -> Vec<ProviderKind> {
+        match &self.health {
+            Health::Probing => vec![
+                ProviderKind::Winget,
+                ProviderKind::MsStore,
+                ProviderKind::Scoop,
+            ],
+            Health::Known(statuses) => statuses
+                .iter()
+                .filter(|status| matches!(status.health, ProviderHealth::Ready { .. }))
+                .map(|status| status.provider)
+                .collect(),
+        }
     }
 
     fn refresh_visible(&mut self) {
@@ -1058,6 +1083,9 @@ impl Shell {
             "The app must be closed first." => self.t("The app must be closed first."),
             "Arca cannot verify which manager owns this installation." => {
                 self.t("Arca cannot verify which manager owns this installation.")
+            }
+            "Arca cannot tell whether this update needs a prompt." => {
+                self.t("Arca cannot tell whether this update needs a prompt.")
             }
             "dry run: the provider was not asked to update" => {
                 self.t("dry run: the provider was not asked to update")
@@ -2312,12 +2340,13 @@ impl Shell {
                     if let Some(title) = &self.curated {
                         return i18n::fill(
                             t(
-                                "{source} · curated: {title} · {count} packages · editorial selection, not a popularity ranking",
+                                "{source} · curated: {title} · {count} packages · editorial selection, not a popularity ranking{skipped}",
                             ),
                             &[
                                 ("source", &source),
                                 ("title", title),
                                 ("count", &apps.len().to_string()),
+                                ("skipped", self.curated_skipped.as_deref().unwrap_or("")),
                             ],
                         );
                     }
@@ -2638,16 +2667,27 @@ impl Shell {
         let Some(collection) = self.collections.get(index) else {
             return;
         };
-        let apps: Vec<CatalogApp> = collection
-            .packages()
-            .iter()
-            .filter_map(|package| {
-                CatalogApp::new(package.name().to_owned(), vec![package.package().clone()]).ok()
-            })
-            .collect();
+        // A curated entry is a promise about a source-qualified id, not proof
+        // that the source is usable here: a hidden row would install nothing.
+        let ready = self.ready_providers();
+        let (apps, skipped) = curated_selection(collection, &ready);
         if apps.is_empty() {
             return;
         }
+        self.curated_skipped = if skipped.is_empty() {
+            None
+        } else {
+            Some(i18n::fill(
+                self.t(" · {count} package(s) hidden: {sources} unavailable"),
+                &[
+                    (
+                        "count",
+                        &format!("{}", collection.packages().len() - apps.len()),
+                    ),
+                    ("sources", &skipped.join(", ")),
+                ],
+            ))
+        };
         self.curated = Some(collection.localized_title(self.language).to_owned());
         self.tag = None;
         self.generation += 1;
@@ -5044,6 +5084,32 @@ fn cache_age(language: Language, now: u64, observed: u64) -> String {
 ///
 /// Instances are never deduplicated: the same package installed for a user and
 /// for all users is two observed installations, and the list must show both.
+/// The rows a curated collection can honestly offer here.
+///
+/// Entries whose source is missing stay out, and their sources are reported so
+/// the count in the header never promises more than the machine can install.
+fn curated_selection(
+    collection: &Collection,
+    ready: &[ProviderKind],
+) -> (Vec<CatalogApp>, Vec<&'static str>) {
+    let mut apps = Vec::with_capacity(collection.packages().len());
+    let mut skipped: Vec<&'static str> = Vec::new();
+    for entry in collection.packages() {
+        let package = entry.package();
+        if !ready.contains(&package.provider) {
+            let label = catalog::label_of(package.provider);
+            if !skipped.contains(&label) {
+                skipped.push(label);
+            }
+            continue;
+        }
+        if let Ok(app) = CatalogApp::new(entry.name().to_owned(), vec![package.clone()]) {
+            apps.push(app);
+        }
+    }
+    (apps, skipped)
+}
+
 /// The indices of the installations the list shows, in source order.
 fn library_rows(
     instances: &[InstalledInstance],
@@ -5238,9 +5304,9 @@ impl Render for Shell {
 mod tests {
     use super::{
         DetailOffer, EscapeAction, Language, LibraryFilter, Section, TaskTone, Updates,
-        advance_selection, detail_offer, escape_action, installed_in, instance_visible,
-        is_openable_url, lists_to_reload, setup_lines, shifted_window, store_page_url, task_tone,
-        uninstall_available,
+        advance_selection, curated_selection, detail_offer, escape_action, installed_in,
+        instance_visible, is_openable_url, lists_to_reload, setup_lines, shifted_window,
+        store_page_url, task_tone, uninstall_available,
     };
     use arca_core::{
         InstallScope, InstalledInstance, Ownership, PackageId, PackageRef, ProviderCapabilities,
@@ -5286,6 +5352,29 @@ mod tests {
     }
 
     #[test]
+    fn a_curated_collection_hides_what_its_source_cannot_offer_here() {
+        let collections =
+            arca_storage::bundled_collections().expect("the shipped collections must parse");
+        let everyday = collections
+            .first()
+            .expect("the shipped file has at least one collection");
+        let (all, skipped) = curated_selection(
+            everyday,
+            &[
+                ProviderKind::Winget,
+                ProviderKind::MsStore,
+                ProviderKind::Scoop,
+            ],
+        );
+        assert_eq!(all.len(), everyday.packages().len());
+        assert!(skipped.is_empty());
+
+        let (without_winget, skipped) = curated_selection(everyday, &[ProviderKind::Scoop]);
+        assert_eq!(without_winget.len(), 0);
+        assert_eq!(skipped, vec!["WinGet"], "the missing source is named once");
+    }
+
+    #[test]
     fn the_visible_rows_are_the_indices_the_list_renders() {
         let git = instance(InstallScope::User);
         let mut scoop = instance(InstallScope::User);
@@ -5301,7 +5390,13 @@ mod tests {
             vec![0, 1]
         );
         assert_eq!(
-            super::library_rows(&instances, LibraryFilter::All, &Updates::Idle, &policy, "brot"),
+            super::library_rows(
+                &instances,
+                LibraryFilter::All,
+                &Updates::Idle,
+                &policy,
+                "brot"
+            ),
             vec![1],
             "the row list must follow the query, not the full inventory"
         );

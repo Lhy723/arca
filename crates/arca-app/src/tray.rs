@@ -157,7 +157,13 @@ mod platform {
     }
 
     pub(super) fn start(sender: Sender<TrayCommand>) -> std::io::Result<Tray> {
-        *SENDER.lock().expect("tray sender lock") = Some(sender);
+        // A poisoned lock only means another thread panicked while holding it;
+        // the sender slot itself is still a plain `Option<Sender>`, so the tray
+        // can be handed over rather than taking the process down with it.
+        match SENDER.lock() {
+            Ok(mut slot) => *slot = Some(sender),
+            Err(poisoned) => *poisoned.into_inner() = Some(sender),
+        }
         let (ready_sender, ready_receiver) = channel::<std::io::Result<isize>>();
         let thread = thread::Builder::new()
             .name("arca-tray".to_owned())

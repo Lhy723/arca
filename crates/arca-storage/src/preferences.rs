@@ -652,6 +652,23 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_preferences_file_is_refused_without_being_read() {
+        let dir = TempDir::new("oversized");
+        let path = dir.file();
+        // One byte over the cap is enough: the reader must refuse on size, not
+        // after parsing something that was never meant to be a preferences file.
+        let bytes = vec![b' '; MAX_PREFERENCES_BYTES + 1];
+        fs::write(&path, &bytes).expect("write");
+        match store(&dir).load() {
+            Err(StorageError::Corrupt { reason, .. }) => {
+                assert!(reason.contains("above the"), "reason: {reason}");
+            }
+            other => panic!("expected a size refusal, got {other:?}"),
+        }
+        assert_eq!(fs::read(&path).expect("read").len(), bytes.len());
+    }
+
+    #[test]
     fn empty_priority_is_rejected() {
         let mut preferences = Preferences::default();
         assert_eq!(
