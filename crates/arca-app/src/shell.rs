@@ -1728,12 +1728,27 @@ impl Shell {
     }
 
     /// The exact `schtasks` invocation a confirmed change would run.
+    ///
+    /// The registration reads its settings from a document Arca writes for the
+    /// call, so the preview names that document instead of pretending the
+    /// command line carries them.
     fn scheduler_command_preview(&self, intent: SchedulerIntent) -> Option<String> {
         let args = match intent {
-            SchedulerIntent::Register => self.scheduler_registration()?.create_args(),
+            SchedulerIntent::Register => self
+                .scheduler_registration()?
+                .create_args(std::path::Path::new("<Arca task document>")),
             SchedulerIntent::Remove => arca_runtime::delete_args(),
         };
         Some(format!("schtasks.exe {}", args.join(" ")))
+    }
+
+    /// What the task Arca would register actually asks Windows for.
+    fn scheduler_terms(&self) -> Option<String> {
+        let registration = self.scheduler_registration()?;
+        Some(i18n::fill(
+            self.t("Daily at {time} · starts after a missed run · runs on battery · stops after 2 hours"),
+            &[("time", &registration.start_time())],
+        ))
     }
 
     fn scheduler_controls(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1760,6 +1775,18 @@ impl Shell {
                         .font_family("Consolas")
                         .text_xs()
                         .child(command),
+                )
+                .when(
+                    intent == SchedulerIntent::Register,
+                    |card| match self.scheduler_terms() {
+                        Some(terms) => card.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(terms),
+                        ),
+                        None => card,
+                    },
                 )
                 .child(
                     h_flex()
@@ -3516,6 +3543,17 @@ impl Shell {
                 let now = now_unix();
                 for record in records {
                     let version = record.version.clone().unwrap_or_else(|| "—".to_owned());
+                    // A record about the pass itself has no source or version;
+                    // naming the scheduler reads better than "arca · —".
+                    let origin = if record.provider == "arca" {
+                        self.t("scheduler").to_owned()
+                    } else {
+                        format!("{} · {version}", record.provider)
+                    };
+                    let subject = match record.package.as_str() {
+                        "Automatic updates" => self.t("Automatic updates").to_owned(),
+                        _ => record.package.clone(),
+                    };
                     let message = self.task_message(record.message.as_deref().unwrap_or_default());
                     let state = self.task_state(&record.state).to_owned();
                     let age = cache_age(self.language, now, record.at_unix);
@@ -3539,13 +3577,13 @@ impl Shell {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child(record.package.clone()),
+                                            .child(subject),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(format!("{} · {version}", record.provider)),
+                                            .child(origin),
                                     )
                                     .child(div().flex_1())
                                     .child(

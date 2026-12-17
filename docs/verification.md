@@ -157,6 +157,9 @@ Legend: **test** = deterministic test in the workspace (`cargo test --workspace`
 | Escape cancels a pending confirmation first | **test** `shell.rs::escape_cancels_a_confirmation_before_it_closes_the_pane`; **host** `Update now` → card → Escape closed it with no job started |
 | Close-to-tray only hides when that mode is selected | **host** with `closed_window: tray` in preferences, `WM_CLOSE` left the process running with no main window; the `Foreground` default ends the process. Tray-menu restore and quit were not exercised |
 | Window materials actually composite the desktop | **host** desktop-capture pixels at 175 %: Solid `(10,10,10)`, Acrylic `(47,47,47)`, Mica `(34,35,35)`–`(91,92,94)` for the same window region |
+| Scheduled registration, a real run and removal | **host** (maintainer authorization, 2026-12-17): Settings → *Scheduled updates* → *Register scheduled updates* → confirm created `Arca\AutomaticUpdates` from the quoted UTF-16 task document; `Get-ScheduledTask` then reported the release worker with `--update-worker`, interactive limited principal, daily trigger, `startWhenAvailable=True`, `onBatteries=True`, `PT2H`; `Start-ScheduledTask` returned `result=0` and the pass appended `pass-disabled-*` ("Automatic installation is off.") to `operations.jsonl`, visible in Tasks as `Automatic updates · scheduler · waiting`; *Remove the task* → confirm deleted it and `Get-ScheduledTask '\Arca\'` found nothing |
+| A scheduled registration never inherits Task Scheduler's skip defaults | **test** `scheduler.rs::the_document_asks_for_a_run_that_is_not_skipped`, `the_document_is_written_as_utf16_with_a_bom`, `a_worker_path_with_an_ampersand_stays_valid_xml`; `worker.rs::a_disabled_pass_records_why_it_did_nothing` |
+| A pass under a disabled policy still leaves a record | **test** `worker.rs::a_disabled_pass_records_why_it_did_nothing`; **host** audit entry 264 in `%LOCALAPPDATA%\Arca\logs\operations.jsonl` from the task's own run |
 
 ## The read-only gate
 
@@ -177,6 +180,6 @@ The authorized procedure for the blocked items — exact commands, what must be 
 ## Blocked work
 
 1. WinGet mutation and elevation matrix, Scoop update/uninstall, Store eligibility/terms — need a disposable Windows VM with a reset strategy.
-2. Task Scheduler registration/removal and closed-window updates — Arca's read path is verified on the host, but creating or deleting the machine task needs explicit authorization and a VM.
+2. Closed-window updates under a registered task — registration, removal and one scheduled run are verified on the host (see above), but a run that is *eligible* to mutate (policy on, in-window, non-interactive packages), the mode transitions and the missed-run behaviour still need a disposable VM.
 3. MSIX install/remove of Arca itself — the package is unsigned; installing it bypasses Windows integrity warnings, which this project does not do.
 4. Signed distribution and release publishing — maintainer decision.

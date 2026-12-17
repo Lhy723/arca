@@ -53,6 +53,7 @@ impl AuditRecord {
         }
     }
 
+    pub fn for_device(id: String, subject: &str, state: JobState, message: &str) -> Self {
     pub fn at(mut self, at_unix: u64) -> Self {
         self.at_unix = at_unix;
         self

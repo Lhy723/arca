@@ -114,10 +114,26 @@ pub fn run_pass_with_interactions<P: PackageProvider + Clone>(
     };
     let policy = preferences.update_policy().clone();
     if !policy.automatic_install() {
+        // The pass did nothing because the policy says so. That is a decision
+        // the user has to be able to see afterwards, or a registered task that
+        // never acts is indistinguishable from a broken one.
+        let now_unix = claim::now_unix();
+        let record = AuditRecord::for_device(
+            format!("pass-disabled-{now_unix}"),
+            "Automatic updates",
+            JobState::Waiting,
+            "Automatic installation is off.",
+        )
+        .at(now_unix);
+        let recorded = paths.audit.append(&record);
         let _ = claim.release();
+        let executed = match recorded {
+            Ok(()) => Vec::new(),
+            Err(error) => return failed(error),
+        };
         return PassReport {
             outcome: PassOutcome::Disabled,
-            executed: Vec::new(),
+            executed,
         };
     }
 
@@ -685,6 +701,44 @@ mod tests {
         }
         preferences.update_policy_mut().set_automatic_install(true);
         store.save(&preferences).expect("save");
+    }
+
+    /// A registered task with automatic installation off does nothing, and the
+    /// log has to say so; otherwise the daily run leaves no trace at all.
+    #[test]
+    fn a_disabled_pass_records_why_it_did_nothing() {
+        use arca_core::ProviderKind;
+        use arca_core::fake::FakeProvider;
+
+        let dir = temp_dir("disabled-pass");
+        let audit = AuditLog::at(dir.join("operations.jsonl"));
+        let paths = PassPaths {
+            preferences: dir.join("preferences.json"),
+            claim: dir.join("update-pass.lock"),
+            audit: audit.clone(),
+        };
+        PreferenceStore::at(paths.preferences.clone())
+            .save(&Preferences::default())
+            .expect("save");
+
+        let report = run_pass_with(
+            FakeProvider::new(ProviderKind::Winget),
+            WorkerOptions::default(),
+            &paths,
+        );
+        assert!(matches!(report.outcome, PassOutcome::Disabled));
+        let records = audit.records().expect("records");
+        assert_eq!(records.len(), 1, "{records:?}");
+        let record = &records[0];
+        assert_eq!(record.package, "Automatic updates");
+        assert_eq!(record.provider, "arca");
+        assert_eq!(record.source, "scheduler");
+        assert_eq!(record.state, "waiting");
+        assert_eq!(
+            record.message.as_deref(),
+            Some("Automatic installation is off.")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

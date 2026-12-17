@@ -45,8 +45,8 @@ Rules that come with this decision:
 
 ## Host-state record (developer machine, authorized)
 
-- 2026-12-16, after explicit user authorization (`我授权`): Scoop `v0.6.0` installed per-user from the official installer to `C:\Users\87390\scoop`; one `HKCU` `PATH` entry (`...\scoop\shims`) added by the installer. No admin elevation, no machine-wide setting, no execution-policy change (CurrentUser was already `RemoteSigned`).
-- Rollback: delete `C:\Users\87390\scoop` and remove the `shims` entry from the user `PATH` (or `scoop uninstall scoop`).
+- 2026-12-16, after explicit user authorization (`我授权`): Scoop `v0.6.0` installed per-user from the official installer to `%USERPROFILE%\scoop`; one `HKCU` `PATH` entry (`...\scoop\shims`) added by the installer. No admin elevation, no machine-wide setting, no execution-policy change (CurrentUser was already `RemoteSigned`).
+- Rollback: delete `%USERPROFILE%\scoop` and remove the `shims` entry from the user `PATH` (or `scoop uninstall scoop`).
 - `Microsoft.WinGet.Client` 1.30.320 was **not installed**: its nupkg was downloaded to `.tmp/setup/wgclient` and imported from there. Nothing was added to the user's module path.
 - `.tmp/setup/` and `.tmp/spikes/` hold probe scripts/logs and are git-ignored.
 

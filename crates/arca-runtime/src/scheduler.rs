@@ -82,23 +82,109 @@ impl TaskRegistration {
         )
     }
 
+    /// The task definition, as Task Scheduler's own XML.
+    ///
+    /// `schtasks /Create` cannot express the settings this task needs, and its
+    /// defaults are wrong for a maintenance pass: a missed run never starts and
+    /// a laptop on battery never runs it at all. The document states them
+    /// instead, so the worker is not silently skipped.
+    pub fn xml(&self) -> String {
+        let command = escape(&self.worker);
+        let arguments = WORKER_FLAG;
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>Arca</Author>
+    <Description>Checks for software updates without an open Arca window.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>1970-01-01T{start}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{command}</Command>
+      <Arguments>{arguments}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+            start = self.start_time_padded(),
+        )
+    }
+
     /// Arguments for `schtasks`, passed as an argument vector, never a shell.
-    pub fn create_args(&self) -> Vec<String> {
+    pub fn create_args(&self, xml: &Path) -> Vec<String> {
         vec![
             "/Create".to_owned(),
             "/TN".to_owned(),
             TASK_NAME.to_owned(),
-            "/TR".to_owned(),
-            self.task_run(),
-            "/SC".to_owned(),
-            "DAILY".to_owned(),
-            "/ST".to_owned(),
-            self.start_time(),
-            "/RL".to_owned(),
-            "LIMITED".to_owned(),
+            "/XML".to_owned(),
+            xml.display().to_string(),
             "/F".to_owned(),
         ]
     }
+
+    /// `StartBoundary` needs seconds; the date is replaced by the scheduler.
+    fn start_time_padded(&self) -> String {
+        format!("{}:00", self.start_time())
+    }
+}
+
+/// Escapes text for an XML text node.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Where one create writes its document; unique per call and removed after.
+fn document_path() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("arca-task-{}-{serial}.xml", std::process::id()))
+}
+
+/// Writes the document the way `schtasks /XML` reads it: UTF-16 with a BOM.
+fn write_document(path: &Path, xml: &str) -> Result<(), SchedulerError> {
+    let mut bytes = Vec::with_capacity(xml.len() * 2 + 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in xml.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(path, bytes).map_err(|error| SchedulerError::Unavailable(error.to_string()))
 }
 
 /// Arguments that remove Arca's own task.
@@ -194,12 +280,16 @@ pub fn create_task(
     runner: &dyn CommandRunner,
     registration: &TaskRegistration,
 ) -> Result<RegisteredTask, SchedulerError> {
+    let xml = document_path();
+    write_document(&xml, &registration.xml())?;
     let request = CommandRequest::new(SCHTASKS)
-        .args(registration.create_args())
+        .args(registration.create_args(&xml))
         .with_timeout(SCHTASKS_TIMEOUT);
-    let output = runner
-        .run(&request)
-        .map_err(|error| SchedulerError::Unavailable(error.to_string()))?;
+    let output = runner.run(&request);
+    // The document has done its work either way; a leftover would confuse the
+    // next comparison against the machine.
+    let _ = std::fs::remove_file(&xml);
+    let output = output.map_err(|error| SchedulerError::Unavailable(error.to_string()))?;
     if output.code != Some(0) {
         return Err(SchedulerError::Refused(failure_text(&output)));
     }
@@ -290,21 +380,16 @@ mod tests {
 
     #[test]
     fn create_arguments_are_exact_and_shell_free() {
-        let args = registration().create_args();
+        let path = Path::new(r"C:\Temp\arca-task-1.xml");
+        let args = registration().create_args(path);
         assert_eq!(
             args,
             vec![
                 "/Create",
                 "/TN",
                 TASK_NAME,
-                "/TR",
-                r#""C:\Program Files\Arca\arca-app.exe" --update-worker"#,
-                "/SC",
-                "DAILY",
-                "/ST",
-                "03:15",
-                "/RL",
-                "LIMITED",
+                "/XML",
+                r"C:\Temp\arca-task-1.xml",
                 "/F",
             ]
         );
@@ -314,16 +399,47 @@ mod tests {
         }
     }
 
+    /// The XML is the only place these settings exist, so each one that keeps
+    /// the worker from being skipped has to be there.
     #[test]
-    fn worker_path_with_spaces_stays_one_task_run_token() {
-        let args = registration().create_args();
-        let run = args
+    fn the_document_asks_for_a_run_that_is_not_skipped() {
+        let xml = registration().xml();
+        assert!(xml.contains("<StartWhenAvailable>true</StartWhenAvailable>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT2H</ExecutionTimeLimit>"));
+        assert!(!xml.contains("<LeastPrivilege>"));
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(xml.contains("<ScheduleByDay>"));
+        assert!(xml.contains("<DaysInterval>1</DaysInterval>"));
+        assert!(xml.contains("<StartBoundary>1970-01-01T03:15:00</StartBoundary>"));
+        assert!(xml.contains(r"<Command>C:\Program Files\Arca\arca-app.exe</Command>"));
+        assert!(xml.contains("<Arguments>--update-worker</Arguments>"));
+    }
+
+    #[test]
+    fn a_worker_path_with_an_ampersand_stays_valid_xml() {
+        let registration =
+            TaskRegistration::new(Path::new(r"C:\A & B\arca-app.exe"), 0).expect("valid");
+        assert!(registration.xml().contains(r"C:\A &amp; B\arca-app.exe"));
+    }
+
+    #[test]
+    fn the_document_is_written_as_utf16_with_a_bom() {
+        let path = document_path();
+        write_document(&path, "<Task/>").expect("written");
+        let bytes = std::fs::read(&path).expect("read back");
+        std::fs::remove_file(&path).expect("removed");
+        assert_eq!(&bytes[..2], &[0xFF, 0xFE]);
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
             .iter()
-            .position(|arg| arg == "/TR")
-            .and_then(|index| args.get(index + 1))
-            .expect("task run");
-        assert!(run.starts_with('"'));
-        assert!(run.ends_with(WORKER_FLAG));
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        assert_eq!(String::from_utf16(&units).expect("utf-16"), "<Task/>");
     }
 
     #[test]
@@ -407,7 +523,11 @@ mod tests {
         let requests = runner.requests();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].program, SCHTASKS);
-        assert_eq!(requests[0].args, registration().create_args());
+        assert_eq!(
+            requests[0].args,
+            registration().create_args(Path::new(&requests[0].args[4]))
+        );
+        assert!(requests[0].args[4].ends_with(".xml"));
         assert_eq!(requests[1].args, query_args());
         for request in &requests {
             assert_eq!(request.timeout, SCHTASKS_TIMEOUT);
